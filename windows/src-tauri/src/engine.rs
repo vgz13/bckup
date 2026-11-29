@@ -264,6 +264,7 @@ pub fn execute(catalog: &Catalog, plan: &OffloadPlan, cancel: &Cancel, progress:
         existing_count: 0,
         failures: 0,
         verdict: None,
+        excluded_count: 0,
     }
 }
 
@@ -408,7 +409,11 @@ fn make_text(r: &OffloadResult, scan: &CardScan) -> String {
     s += &format!("\nFiles        : {} ({})\n", r.items.len(), util::byte_text(scan.total_bytes));
     s += &format!("Copied       : {} ({})\n", r.copied_count, util::byte_text(r.copied_bytes));
     s += &format!("Already there: {}\n", r.existing_count);
-    s += &format!("Failed       : {}\n\n", r.failures);
+    s += &format!("Failed       : {}\n", r.failures);
+    if r.excluded_count > 0 {
+        s += &format!("Left out     : {} (not selected, still only on the card)\n", r.excluded_count);
+    }
+    s += "\n";
     if let Some(v) = &r.verdict {
         s += &format!("STATUS: {}\n{}\n", v.title.to_uppercase(), v.detail);
     }

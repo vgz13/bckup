@@ -67,6 +67,8 @@ pub struct Settings {
     pub cloud_path: String,
     pub auto_open_on_card: bool,
     pub hidden_volumes: Vec<String>,
+    /// File types never copied unless ticked on the card screen (e.g. thm, lrv).
+    pub skip_extensions: Vec<String>,
     pub last_project: String,
     pub last_used: i64,
 }
@@ -97,6 +99,7 @@ impl Default for Settings {
             cloud_path: "Footage".into(),
             auto_open_on_card: true,
             hidden_volumes: vec![],
+            skip_extensions: vec![],
             last_project: String::new(),
             last_used: 0,
         }
@@ -190,6 +193,18 @@ pub struct CardScan {
     pub suggested_date: f64,
     pub first_date: Option<f64>,
     pub last_date: Option<f64>,
+}
+
+impl CardScan {
+    /// The same card with only the files the person chose to copy.
+    pub fn filtered(&self, keep: impl Fn(&CardFile) -> bool) -> CardScan {
+        let files: Vec<CardFile> = self.files.iter().filter(|f| keep(f)).cloned().collect();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for f in &files {
+            *counts.entry(format!("{:?}", f.kind).to_lowercase()).or_default() += 1;
+        }
+        CardScan { total_bytes: files.iter().map(|f| f.size).sum(), counts, files, ..self.clone() }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -382,6 +397,8 @@ pub struct OffloadResult {
     pub existing_count: usize,
     pub failures: usize,
     pub verdict: Option<Verdict>,
+    /// Files on the card the person chose not to copy.
+    pub excluded_count: usize,
 }
 
 impl OffloadResult {
@@ -412,6 +429,14 @@ impl OffloadResult {
         let cloud = if self.cloud_ok == Some(true) { 1 } else { 0 };
         let min_present = self.items.iter().map(|i| i.outcomes.values().filter(|o| o.is_present()).count() + cloud).min().unwrap_or(0);
         let min_safe = self.items.iter().map(|i| i.outcomes.values().filter(|o| o.is_safe()).count() + cloud).min().unwrap_or(0);
+        if min_safe >= 2 && self.excluded_count > 0 {
+            return v(
+                "partial",
+                "Selected files copied".into(),
+                &format!("Every file you selected is in {min_safe} places and was checked. {} files you left out are still only on the card, so format it only if you don't need them.", self.excluded_count),
+                false,
+            );
+        }
         if min_safe >= 2 {
             return v("safe", "Safe to format".into(), &format!("Every file is in {min_safe} places and its contents were checked. You can format the card."), true);
         }
@@ -433,4 +458,84 @@ pub struct Progress {
     pub file_index: usize,
     pub file_count: usize,
     pub file_name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(rel: &str, kind: FileKind) -> CardFile {
+        CardFile { path: format!("/card/{rel}"), rel: rel.into(), size: 10, mtime: 0.0, kind }
+    }
+
+    #[test]
+    fn leaving_files_out_never_says_safe_to_format() {
+        let spec = OffloadSpec {
+            client_folder: None,
+            project_folder: "P".into(),
+            roll: "R".into(),
+            destinations: vec!["/a".into(), "/b".into()],
+            separate_by_type: true,
+            video_folder: "Video".into(),
+            photo_folder: "Photo".into(),
+            audio_folder: "Audio".into(),
+            skip_existing: true,
+            check_mode: CheckMode::Thorough,
+            cloud: None,
+            mirror_prefix: None,
+            assets: None,
+        };
+        let copied = |f: CardFile| ItemResult {
+            file: f,
+            hash: None,
+            outcomes: [("/a".to_string(), DestOutcome::Copied { rel: "x".into() }), ("/b".to_string(), DestOutcome::Copied { rel: "x".into() })].into_iter().collect(),
+        };
+        let mut r = OffloadResult {
+            spec,
+            items: vec![copied(file("PRIVATE/M4ROOT/CLIP/C0001.MP4", FileKind::Video))],
+            cancelled: false,
+            cloud_ok: None,
+            cloud_message: None,
+            reports: vec![],
+            started_at: 0,
+            finished_at: 0,
+            copied_count: 0,
+            copied_bytes: 0,
+            existing_count: 0,
+            failures: 0,
+            verdict: None,
+            excluded_count: 0,
+        };
+        r.finish();
+        assert_eq!(r.verdict.as_ref().unwrap().kind, "safe");
+        r.excluded_count = 3;
+        r.finish();
+        let v = r.verdict.unwrap();
+        assert_eq!(v.kind, "partial");
+        assert!(!v.good);
+    }
+
+    #[test]
+    fn filtered_scan_keeps_only_chosen_files() {
+        let scan = CardScan {
+            root: "/card".into(),
+            name: "CARD".into(),
+            files: vec![
+                file("PRIVATE/M4ROOT/CLIP/C0001.MP4", FileKind::Video),
+                file("PRIVATE/M4ROOT/CLIP/C0001M01.XML", FileKind::Sidecar),
+                file("PRIVATE/M4ROOT/THMBNL/C0001T01.JPG", FileKind::Photo),
+                file("DCIM/100MSDCF/DSC00001.ARW", FileKind::Photo),
+            ],
+            camera: "Sony".into(),
+            model: None,
+            total_bytes: 40,
+            counts: HashMap::new(),
+            suggested_date: 0.0,
+            first_date: None,
+            last_date: None,
+        };
+        let s = scan.filtered(|f| !f.rel.contains("THMBNL") && !f.rel.ends_with(".ARW"));
+        assert_eq!(s.files.len(), 2);
+        assert_eq!(s.total_bytes, 20);
+    }
 }

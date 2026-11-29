@@ -65,6 +65,7 @@ enum CardScanner {
     }
 
     static func scan(_ root: URL, cancel: CancelFlag? = nil) throws -> CardScan {
+        guard FileManager.default.fileExists(atPath: root.path) else { throw AppError.io("Couldn't find \(root.path)") }
         let rootPath = root.standardizedFileURL.path
         var files: [CardFile] = []
         try collect(dir: root, rootPath: rootPath, into: &files, cancel: cancel)

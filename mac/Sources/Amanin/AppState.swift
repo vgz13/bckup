@@ -306,6 +306,9 @@ final class OffloadJob: ObservableObject {
     @Published var separateByType: Bool { didSet { fieldChanged() } }
     /// Assets (logos, music, briefs, client footage) go to Project / MATERIAL / category / device.
     @Published var asAssets = false { didSet { fieldChanged() } }
+    /// What to copy: folders and file types left out (everything else on the card is copied).
+    @Published var excludedDirs = Set<String>() { didSet { fieldChanged() } }
+    @Published var excludedExts = Set<String>() { didSet { fieldChanged() } }
 
     private var cancelFlag = CancelFlag()
     private var lastSample: (t: CFAbsoluteTime, done: Int64)?
@@ -320,6 +323,7 @@ final class OffloadJob: ObservableObject {
         skipExisting = app.settings.skipExisting
         checkMode = app.settings.checkMode
         separateByType = app.settings.separateByType
+        excludedExts = Set(app.settings.skipExtensions.map { $0.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ". ")) }.filter { !$0.isEmpty })
     }
 
     var settings: AppSettings { app?.settings ?? AppSettings() }
@@ -389,6 +393,7 @@ final class OffloadJob: ObservableObject {
         if settings.useClientFolder && cleanName(client).isEmpty { return "Enter a client name" }
         if cleanName(project).isEmpty { return "Enter a project name" }
         if !asAssets && cleanName(roll).isEmpty { return "Enter a roll name" }
+        if let s = scan, !s.files.isEmpty, selectedCount == 0 { return "Nothing selected to copy" }
         if useCloud && settings.cloudEnabled, let issue = settings.cloudIssue {
             return issue
         }
@@ -461,6 +466,51 @@ final class OffloadJob: ObservableObject {
     }
 
     // MARK: Sharing helpers
+
+    // MARK: What to copy
+
+    struct Group: Identifiable {
+        var id: String { key }
+        let key: String
+        let count: Int
+        let bytes: Int64
+    }
+
+    static func dir(of f: CardFile) -> String { (f.rel as NSString).deletingLastPathComponent }
+    static func ext(of f: CardFile) -> String { f.url.pathExtension.lowercased() }
+
+    func isSelected(_ f: CardFile) -> Bool {
+        !excludedDirs.contains(OffloadJob.dir(of: f)) && !excludedExts.contains(OffloadJob.ext(of: f))
+    }
+
+    /// The card with only the chosen folders and file types.
+    var selectedScan: CardScan? { scan?.filtered(isSelected) }
+    var selectedCount: Int { scan?.files.filter(isSelected).count ?? 0 }
+    var excludedCount: Int { (scan?.files.count ?? 0) - selectedCount }
+    var selectedBytes: Int64 { scan?.files.filter(isSelected).reduce(0) { $0 + $1.size } ?? 0 }
+
+    private func groups(_ key: (CardFile) -> String) -> [Group] {
+        var m: [String: (Int, Int64)] = [:]
+        for f in scan?.files ?? [] {
+            let k = key(f)
+            m[k, default: (0, 0)].0 += 1
+            m[k, default: (0, 0)].1 += f.size
+        }
+        return m.map { Group(key: $0.key, count: $0.value.0, bytes: $0.value.1) }
+    }
+
+    var folderGroups: [Group] { groups(OffloadJob.dir(of:)).sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending } }
+    var typeGroups: [Group] { groups(OffloadJob.ext(of:)).sorted { $0.bytes > $1.bytes } }
+
+    func selectOnly(_ kinds: Set<FileKind>) {
+        let all = typeGroups.map(\.key)
+        excludedExts = Set(all.filter { !kinds.contains(MediaTypes.kind(ofExtension: $0)) })
+    }
+
+    func selectAll() {
+        excludedDirs = []
+        excludedExts = []
+    }
 
     var shareSubject: String {
         let spec = result?.spec ?? makeSpec()
@@ -535,7 +585,7 @@ final class OffloadJob: ObservableObject {
     @Published var quickProgress = EngineProgress()
 
     func runQuickCheck(thorough: Bool = false) {
-        guard let scan, let app, settings.primaryRoot != nil, !quickRunning, !isBusy else { return }
+        guard let scan = selectedScan, let app, settings.primaryRoot != nil, !quickRunning, !isBusy else { return }
         var spec = makeSpec()
         guard !spec.destinations.isEmpty else { return }
         if spec.projectFolder.isEmpty { spec.projectFolder = "_cek" }
@@ -595,6 +645,11 @@ final class OffloadJob: ObservableObject {
         let full = p.summaries.filter { $0.copy == 0 }.map { volumeName(forPath: $0.root) }
         let nowhere = p.items.filter { item in !item.actions.values.contains { if case .skip = $0 { return true } else { return false } } }.count
         let fullText = full.joined(separator: " and ")
+        let left = excludedCount
+        if full.count >= 2 && left > 0 {
+            return CardStatus(title: "Selected files are on \(full.count) drives", headline: "Selection on \(fullText)",
+                              detail: "\(left) files you left out are still only on the card. Format it only if you don't need them.", color: .orange, symbol: "checkmark.circle", safe: false)
+        }
         if full.count >= 2 && quickVerified {
             return CardStatus(title: "Safe to format", headline: "All on \(fullText)",
                               detail: "Every file on this card has a checked copy on \(fullText).", color: .green, symbol: "checkmark.circle.fill", safe: true)
@@ -680,7 +735,7 @@ final class OffloadJob: ObservableObject {
     }
 
     func check() {
-        guard validationIssue == nil, let scan, let app else { return }
+        guard validationIssue == nil, let scan = selectedScan, let app else { return }
         let spec = makeSpec()
         let flag = CancelFlag()
         cancelFlag = flag
@@ -720,6 +775,7 @@ final class OffloadJob: ObservableObject {
         let engine = OffloadEngine(catalog: app.catalog, cancel: flag)
         let report = reporter()
         let started = Date()
+        let left = excludedCount
         Task.detached(priority: .userInitiated) { [weak self] in
             var r = engine.execute(plan: plan, progress: report)
             if plan.spec.cloud != nil && !r.cancelled && r.failures == 0 {
@@ -732,6 +788,7 @@ final class OffloadJob: ObservableObject {
             }
             r.startedAt = started
             r.finishedAt = Date()
+            r.excludedCount = left
             r.reports = Reporter.write(result: r, scan: plan.scan)
             let final = r
             await MainActor.run {

@@ -15,6 +15,8 @@ enum CLI {
         var mode = CheckMode.thorough
         var separate = true
         var assets = false
+        var skipExt = Set<String>()
+        var skipDir = Set<String>()
         var catalogPath: String?
         var cloudRemote: String?
         var cloudPath = "Footage"
@@ -32,6 +34,8 @@ enum CLI {
             case "--no-skip": skip = false
             case "--flat": separate = false
             case "--assets": assets = true
+            case "--skip-ext": skipExt.formUnion((next() ?? "").lowercased().split(separator: ",").map(String.init))
+            case "--skip-dir": if let d = next() { skipDir.insert(d) }
             case "--catalog": catalogPath = next()
             case "--cloud": cloudRemote = next()
             case "--cloud-path": cloudPath = next() ?? cloudPath
@@ -53,7 +57,9 @@ enum CLI {
         }
 
         do {
-            let scan = try CardScanner.scan(URL(fileURLWithPath: source))
+            let full = try CardScanner.scan(URL(fileURLWithPath: source))
+            let scan = full.filtered { !skipExt.contains($0.url.pathExtension.lowercased()) && !skipDir.contains(($0.rel as NSString).deletingLastPathComponent) }
+            let leftOut = full.files.count - scan.files.count
             print("Card   : \(scan.name) — \(scan.camera)\(scan.model.map { " (\($0))" } ?? "")")
             print("Holds  : \(scan.files.count) files, \(byteText(scan.totalBytes))")
 
@@ -85,6 +91,7 @@ enum CLI {
             var r = engine.execute(plan: plan) { _ in }
             if cloud != nil && r.failures == 0 { engine.upload(result: &r) { _ in } }
             r.startedAt = started
+            r.excludedCount = leftOut
             r.finishedAt = Date()
             r.reports = Reporter.write(result: r, scan: scan)
             print("Result : \(r.copiedCount) copied, \(r.existingOnlyCount) already there, \(r.failures) failed")

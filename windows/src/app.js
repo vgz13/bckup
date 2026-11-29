@@ -246,6 +246,7 @@ function formPanel(j) {
         <div class="small muted">${J.projectExists ? "This project already exists; new files go into the same folder." : anyNew ? "Highlighted folders will be created." : ""}</div></div>
       <div class="row" style="justify-content:flex-end"><button type="button" class="link small" id="f-rename">Rename folders…</button></div>
     </div></div>
+    ${selectionPanel(j, disabled)}
     <div><h2>Save to</h2><div class="panel">${dests}${cloud}
       <div class="row small"><button type="button" class="link" id="f-primary">Change main folder…</button><button type="button" class="link" id="f-backup">Add backup drive…</button>
         <span style="flex:1"></span>${copies >= 2 ? `<span class="green">${copies} copies</span>` : `<span class="orange">1 copy, no backup yet</span>`}</div></div></div>
@@ -260,6 +261,47 @@ function formPanel(j) {
     </div></div></div>`;
 }
 
+// "What to copy": folders and file types on the card, with what's left out.
+function fileDir(rel) { const i = rel.lastIndexOf("/"); return i < 0 ? "" : rel.slice(0, i); }
+function fileExt(rel) { const n = rel.split("/").pop(); const i = n.lastIndexOf("."); return i <= 0 ? "" : n.slice(i + 1).toLowerCase(); }
+
+function selectionInfo(j) {
+  const f = j.form || {};
+  const exDirs = new Set(f.excludedDirs || []), exExts = new Set(f.excludedExts || []);
+  const files = (j.scan && j.scan.files) || [];
+  const dirs = new Map(), exts = new Map();
+  let selCount = 0, selBytes = 0;
+  for (const x of files) {
+    const d = fileDir(x.rel), e = fileExt(x.rel);
+    const dg = dirs.get(d) || { key: d, count: 0, bytes: 0 };
+    dg.count++; dg.bytes += x.size; dirs.set(d, dg);
+    const eg = exts.get(e) || { key: e, count: 0, bytes: 0, kind: x.kind };
+    eg.count++; eg.bytes += x.size; exts.set(e, eg);
+    if (!exDirs.has(d) && !exExts.has(e)) { selCount++; selBytes += x.size; }
+  }
+  return { exDirs, exExts, total: files.length, selCount, selBytes, left: files.length - selCount,
+    dirs: [...dirs.values()].sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true })),
+    exts: [...exts.values()].sort((a, b) => b.bytes - a.bytes) };
+}
+
+function selectionPanel(j, disabled) {
+  const s = selectionInfo(j);
+  if (!s.total) return "";
+  const head = s.left === 0 ? `Everything: ${s.total} files, ${bytes(s.selBytes)}` : `${s.selCount} of ${s.total} files, ${bytes(s.selBytes)}`;
+  const folders = s.dirs.length > 1 ? `<div class="small" style="font-weight:600;color:var(--muted)">Folders</div>
+    <div style="display:flex;flex-direction:column;gap:3px;${s.dirs.length > 8 ? "max-height:200px;overflow-y:auto" : ""}">
+    ${s.dirs.map((g) => `<label class="check" style="justify-content:space-between;width:100%"><span class="check"><input type="checkbox" class="sel-dir" data-dir="${esc(g.key)}" ${s.exDirs.has(g.key) ? "" : "checked"} ${disabled}><span class="mono">${esc(g.key || "Top of the card")}</span></span><span class="small muted num">${g.count} · ${bytes(g.bytes)}</span></label>`).join("")}</div>` : "";
+  const types = `<div class="small" style="font-weight:600;color:var(--muted)">File types</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px 10px">
+    ${s.exts.map((g) => `<label class="check" title="${kindLabel[g.kind] || ""}"><input type="checkbox" class="sel-ext" data-ext="${esc(g.key)}" ${s.exExts.has(g.key) ? "" : "checked"} ${disabled}><b>${esc(g.key ? g.key.toUpperCase() : "No extension")}</b><span class="small muted num">${g.count} · ${bytes(g.bytes)}</span></label>`).join("")}</div>`;
+  return `<div><h2>What to copy</h2><div class="panel">
+    <div class="row"><b>${head}</b>${s.left ? `<span class="orange">· ${s.left} left out</span>` : ""}<span style="flex:1"></span>
+      <button type="button" class="link small" data-sel="all" ${disabled}>All</button><button type="button" class="link small" data-sel="video" ${disabled}>Only video</button><button type="button" class="link small" data-sel="photo" ${disabled}>Only photos</button></div>
+    ${folders}${types}
+    ${s.left ? `<div class="small muted">Files you leave out stay only on the card, so BCKUP won't call it safe to format.</div>` : ""}
+  </div></div>`;
+}
+
 let formTimer = null;
 function readForm(j) {
   const f = { ...(j.form || {}) };
@@ -272,6 +314,10 @@ function readForm(j) {
   f.skipExisting = $("#f-skip") ? $("#f-skip").checked : f.skipExisting;
   f.separateByType = $("#f-split") ? $("#f-split").checked : f.separateByType;
   f.asAssets = $("#f-assets") ? $("#f-assets").checked : !!f.asAssets;
+  if (document.querySelector(".sel-ext")) {
+    f.excludedDirs = [...document.querySelectorAll(".sel-dir")].filter((c) => !c.checked).map((c) => c.dataset.dir);
+    f.excludedExts = [...document.querySelectorAll(".sel-ext")].filter((c) => !c.checked).map((c) => c.dataset.ext);
+  }
   if ($("#f-cloud")) f.useCloud = $("#f-cloud").checked;
   f.backupsOff = [...document.querySelectorAll(".dest-toggle")].filter((c) => !c.checked && !c.disabled).map((c) => c.dataset.path);
   return f;
@@ -296,6 +342,18 @@ function bindForm(j) {
   ["f-date", "f-skip", "f-split", "f-cloud", "f-assets"].forEach((id) => $("#" + id)?.addEventListener("change", () => pushForm(j, true)));
   $("#f-rename")?.addEventListener("click", renameModal);
   document.querySelectorAll(".dest-toggle").forEach((c) => c.addEventListener("change", () => pushForm(j, true)));
+  document.querySelectorAll(".sel-dir, .sel-ext").forEach((c) => c.addEventListener("change", () => { document.activeElement.blur(); pushForm(j, true); }));
+  document.querySelectorAll("[data-sel]").forEach((b) => b.addEventListener("click", () => {
+    const want = b.dataset.sel;
+    const kindOf = {};
+    for (const x of (j.scan && j.scan.files) || []) kindOf[fileExt(x.rel)] = x.kind;
+    document.querySelectorAll(".sel-dir").forEach((c) => { c.checked = true; });
+    document.querySelectorAll(".sel-ext").forEach((c) => {
+      const k = kindOf[c.dataset.ext];
+      c.checked = want === "all" || (want === "video" ? k === "video" || k === "sidecar" : k === "photo");
+    });
+    pushForm(j, true);
+  }));
   document.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => { j.form.checkMode = b.dataset.mode; invoke("update_form", { source: j.source, form: { ...readForm(j), checkMode: b.dataset.mode } }).then(refresh); }));
   $("#f-primary")?.addEventListener("click", () => call("choose_primary"));
   $("#f-backup")?.addEventListener("click", () => call("add_backup"));
@@ -370,7 +428,7 @@ function progressPanel(j) {
 function resultPanel(j) {
   const r = j.result;
   const v = r.verdict;
-  const color = { safe: "var(--green)", failed: "var(--red)", oneCopy: "var(--orange)", unverified: "var(--orange)" }[v.kind] || "var(--faint)";
+  const color = { safe: "var(--green)", failed: "var(--red)", oneCopy: "var(--orange)", unverified: "var(--orange)", partial: "var(--orange)" }[v.kind] || "var(--faint)";
   const primary = r.spec.destinations[0];
   const dests = r.spec.destinations.map((d, i) => {
     const ok = r.items.filter((it) => { const o = it.outcomes[d]; return o && (o.type === "copied" || (o.type === "existing" && o.verified)); }).length;
@@ -479,7 +537,8 @@ function renderJobBar(j) {
   let left = "", right = "";
   const p = j.progress;
   if (["ready", "idle", "scanning", "error"].includes(j.stage)) {
-    left = J.validation ? `<span class="orange">${esc(J.validation)}</span>` : `<span class="muted">${j.form && j.form.skipExisting ? "Ready. BCKUP checks what's already there first." : "Ready. Every file will be copied."}</span>`;
+    const sel = selectionInfo(j);
+    left = J.validation ? `<span class="orange">${esc(J.validation)}</span>` : `<span class="muted">${sel.left ? `Ready. ${sel.selCount} selected, ${sel.left} left out.` : j.form && j.form.skipExisting ? "Ready. BCKUP checks what's already there first." : "Ready. Every file will be copied."}</span>`;
     right = `<button type="button" class="btn primary big" id="b-check" ${J.validation || j.stage !== "ready" && j.stage !== "error" ? "disabled" : ""}>${j.isVolume ? "Check card" : "Check files"}</button>`;
   } else if (j.stage === "planning") {
     left = `<span class="spin"></span><span class="muted">${esc(p.phase)}</span>${p.total ? `<span class="muted num">${Math.floor(p.done / p.total * 100)}%</span>` : ""}`;
@@ -657,6 +716,7 @@ async function renderSettings() {
   } else if (settingsTab === "check") {
     body = `<div class="form">
       <label>Default for new cards</label><label class="check"><input type="checkbox" id="s-skip" ${s.skipExisting ? "checked" : ""}> Only copy files that aren't there yet</label>
+      <label>Never copy these file types</label><input type="text" id="s-skipext" value="${esc((s.skipExtensions || []).join(", "))}" placeholder="e.g. thm, lrv" title="Left unticked on every new card. You can still tick them on the card screen.">
       <label>Check with</label><select id="s-mode"><option value="thorough" ${s.checkMode === "thorough" ? "selected" : ""}>Thorough: compare file contents (hash)</option><option value="fast" ${s.checkMode === "fast" ? "selected" : ""}>Quick: match name, size &amp; date</option></select>
       <span></span><div class="small muted">Existing files are recognised anywhere in the main folder, so footage already offloaded to another project isn't copied twice. Existing files are never overwritten.</div>
       <span></span><div class="small muted">Every copied file is read back from the destination disk and checked with xxHash64. Cards are only ever read. Unfinished files are saved under a temporary name, so a half-copied file never has its real name.</div></div>`;
@@ -703,6 +763,7 @@ async function renderSettings() {
   bindc("s-mdev", "groupByDevice");
   $("#s-rename")?.addEventListener("click", renameModal);
   bindc("s-skip", "skipExisting");
+  bindv("s-skipext", "skipExtensions", (e) => e.target.value.split(/[\s,]+/).map((x) => x.replace(/^\./, "").toLowerCase()).filter(Boolean));
   bindv("s-mode", "checkMode");
   bindc("s-cloud", "cloudEnabled");
   bindv("s-cmode", "cloudMode");

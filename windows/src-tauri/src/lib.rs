@@ -37,6 +37,23 @@ pub struct JobForm {
     pub separate_by_type: bool,
     #[serde(default)]
     pub as_assets: bool,
+    /// What to copy: folders and file types left out (everything else on the card is copied).
+    #[serde(default)]
+    pub excluded_dirs: Vec<String>,
+    #[serde(default)]
+    pub excluded_exts: Vec<String>,
+}
+
+fn file_dir(rel: &str) -> String {
+    rel.rsplit_once('/').map(|x| x.0.to_string()).unwrap_or_default()
+}
+
+fn file_ext(rel: &str) -> String {
+    Path::new(rel).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+fn is_selected(f: &CardFile, form: &JobForm) -> bool {
+    !form.excluded_dirs.contains(&file_dir(&f.rel)) && !form.excluded_exts.contains(&file_ext(&f.rel))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -101,6 +118,22 @@ impl Job {
         matches!(self.stage.as_str(), "scanning" | "planning" | "copying" | "uploading")
     }
 
+    /// The card with only the chosen folders and file types.
+    fn selected_scan(&self) -> Option<CardScan> {
+        let scan = self.scan.as_ref()?;
+        Some(match &self.form {
+            Some(f) => scan.filtered(|x| is_selected(x, f)),
+            None => scan.clone(),
+        })
+    }
+
+    fn excluded_count(&self) -> usize {
+        match (&self.scan, &self.form) {
+            (Some(s), Some(f)) => s.files.iter().filter(|x| !is_selected(x, f)).count(),
+            _ => 0,
+        }
+    }
+
     fn status_text(&self) -> String {
         match self.stage.as_str() {
             "idle" => "Not read yet".into(),
@@ -145,6 +178,17 @@ impl Job {
         let full: Vec<String> = p.summaries.iter().filter(|s| s.copy == 0).map(|s| s.name.clone()).collect();
         let nowhere = p.items.iter().filter(|i| !i.actions.values().any(|a| matches!(a, DestAction::Skip { .. }))).count();
         let ft = full.join(" and ");
+        let left = self.excluded_count();
+        if full.len() >= 2 && left > 0 {
+            return st(
+                format!("Selected files are on {} drives", full.len()),
+                format!("Selection on {ft}"),
+                format!("{left} files you left out are still only on the card. Format it only if you don't need them."),
+                "orange",
+                false,
+                0,
+            );
+        }
         if full.len() >= 2 && self.quick_verified {
             return st("Safe to format".into(), format!("All on {ft}"), format!("Every file on this card has a checked copy on {ft}."), "green", true, 0);
         }
@@ -367,6 +411,8 @@ fn default_form(s: &Settings, scan: &CardScan, items: bool) -> JobForm {
         check_mode: s.check_mode,
         separate_by_type: s.separate_by_type,
         as_assets: items,
+        excluded_dirs: vec![],
+        excluded_exts: s.skip_extensions.iter().map(|e| e.trim().trim_start_matches('.').to_lowercase()).filter(|e| !e.is_empty()).collect(),
     }
 }
 
@@ -457,7 +503,7 @@ fn quick_check(app: AppHandle, st: Shared, source: String, thorough: bool) {
         spec.check_mode = if thorough { CheckMode::Thorough } else { CheckMode::Fast };
         spec.cloud = None;
         j.quick_running = true;
-        Some((spec, j.scan.clone().unwrap()))
+        Some((spec, j.selected_scan().unwrap()))
     })
     .flatten();
     let Some((spec, scan)) = prepared else { return };
@@ -736,7 +782,9 @@ fn get_job(st: State<Shared>, app: AppHandle, source: String) -> Option<JobDetai
             }
             let sample = job.scan.as_ref().and_then(|sc| sc.files.iter().find(|f| f.kind == FileKind::Video).or(sc.files.first()));
             let preview = sample.map(|f| format!("{}/{}", base, spec.target_rel(f, scanner::route(std::slice::from_ref(f)).get(&f.rel).cloned().unwrap_or(FileKind::Video)))).unwrap_or_default();
-            (validation(&s, f), pf, exists, crumbs, preview, spec.destinations.clone())
+            let nothing = job.scan.as_ref().map(|sc| !sc.files.is_empty() && sc.files.iter().all(|x| !is_selected(x, f))).unwrap_or(false);
+            let v = if nothing { Some("Nothing selected to copy".to_string()) } else { validation(&s, f) };
+            (v, pf, exists, crumbs, preview, spec.destinations.clone())
         }
         None => (Some("Reading the card…".into()), String::new(), false, vec![], String::new(), vec![]),
     };
@@ -781,7 +829,10 @@ fn check_job(st: State<Shared>, app: AppHandle, source: String) -> Result<(), St
         if let Some(v) = validation(&s, &f) {
             return Err(v);
         }
-        let scan = j.scan.clone().ok_or("Reading the card…")?;
+        let scan = j.selected_scan().ok_or("Reading the card…")?;
+        if scan.files.is_empty() && !j.scan.as_ref().map(|s| s.files.is_empty()).unwrap_or(true) {
+            return Err("Nothing selected to copy".to_string());
+        }
         j.cancel = Cancel::new();
         j.stage = "planning".into();
         j.plan = None;
@@ -813,14 +864,14 @@ fn check_job(st: State<Shared>, app: AppHandle, source: String) -> Result<(), St
 
 #[tauri::command]
 fn start_job(st: State<Shared>, app: AppHandle, source: String) -> Result<(), String> {
-    let (plan, scan, cancel, form) = with_job(&st, &source, |j| -> Result<_, String> {
+    let (plan, scan, cancel, (form, left_out)) = with_job(&st, &source, |j| -> Result<_, String> {
         let plan = j.plan.clone().ok_or("Check the card first")?;
         j.cancel = Cancel::new();
         j.stage = "copying".into();
         j.speed = 0.0;
         j.sample = None;
         j.progress = Progress { phase: "Copying".into(), is_bytes: true, ..Default::default() };
-        Ok((plan, j.scan.clone().unwrap(), j.cancel.clone(), j.form.clone()))
+        Ok((plan, j.selected_scan().unwrap(), j.cancel.clone(), (j.form.clone(), j.excluded_count())))
     })
     .ok_or("No such card")??;
     {
@@ -850,6 +901,7 @@ fn start_job(st: State<Shared>, app: AppHandle, source: String) -> Result<(), St
         }
         r.started_at = started;
         r.finished_at = chrono::Utc::now().timestamp();
+        r.excluded_count = left_out;
         r.finish();
         r.reports = engine::write_reports(&r, &scan);
         with_job(&st, &source, |j| {

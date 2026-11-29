@@ -467,10 +467,86 @@ struct SetupPanels: View {
     var body: some View {
         VStack(spacing: 16) {
             ProjectPanel(job: job)
+            SelectionPanel(job: job)
             DestinationPanel(job: job)
             OptionsPanel(job: job)
         }
         .disabled(job.isBusy)
+    }
+}
+
+/// Choose which folders on the card and which file types get copied.
+struct SelectionPanel: View {
+    @ObservedObject var job: OffloadJob
+
+    var body: some View {
+        let folders = job.folderGroups
+        let types = job.typeGroups
+        let total = job.scan?.files.count ?? 0
+        Panel(title: "What to copy") {
+            HStack(alignment: .firstTextBaseline) {
+                Text(job.excludedCount == 0
+                     ? "Everything: \(total) files, \(byteText(job.selectedBytes))"
+                     : "\(job.selectedCount) of \(total) files, \(byteText(job.selectedBytes))")
+                    .fontWeight(.medium)
+                if job.excludedCount > 0 {
+                    Text("· \(job.excludedCount) left out").foregroundStyle(.orange)
+                }
+                Spacer()
+                Button("All") { job.selectAll() }
+                Button("Only video") { job.selectOnly([.video, .sidecar]) }
+                Button("Only photos") { job.selectOnly([.photo]) }
+            }
+            .buttonStyle(.link)
+            .font(.callout)
+
+            if folders.count > 1 {
+                Text("Folders").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(folders) { g in
+                            Toggle(isOn: Binding(
+                                get: { !job.excludedDirs.contains(g.key) },
+                                set: { on in if on { job.excludedDirs.remove(g.key) } else { job.excludedDirs.insert(g.key) } }
+                            )) {
+                                HStack {
+                                    Text(g.key.isEmpty ? "Top of the card" : g.key)
+                                        .font(.system(.callout, design: .monospaced))
+                                        .lineLimit(1).truncationMode(.middle)
+                                    Spacer(minLength: 8)
+                                    Text("\(g.count) · \(byteText(g.bytes))").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                }
+                            }
+                            .toggleStyle(.checkbox)
+                        }
+                    }
+                }
+                .frame(maxHeight: folders.count > 8 ? 200 : nil)
+            }
+
+            Text("File types").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 8, alignment: .leading)], alignment: .leading, spacing: 6) {
+                ForEach(types) { g in
+                    Toggle(isOn: Binding(
+                        get: { !job.excludedExts.contains(g.key) },
+                        set: { on in if on { job.excludedExts.remove(g.key) } else { job.excludedExts.insert(g.key) } }
+                    )) {
+                        HStack(spacing: 6) {
+                            Text(g.key.isEmpty ? "No extension" : g.key.uppercased()).fontWeight(.medium)
+                            Text("\(g.count) · \(byteText(g.bytes))").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                    .help(MediaTypes.kind(ofExtension: g.key).label)
+                }
+            }
+            if job.excludedCount > 0 {
+                Text("Files you leave out stay only on the card, so BCKUP won't call it safe to format.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 
@@ -810,7 +886,8 @@ struct ActionBar: View {
             if let issue = job.validationIssue {
                 Label(issue, systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
             } else {
-                Label(job.skipExisting ? "Ready. BCKUP checks what's already there first." : "Ready. Every file will be copied.",
+                Label(job.excludedCount > 0 ? "Ready. \(job.selectedCount) selected, \(job.excludedCount) left out."
+                      : job.skipExisting ? "Ready. BCKUP checks what's already there first." : "Ready. Every file will be copied.",
                       systemImage: "checkmark.circle")
                     .foregroundStyle(.secondary)
             }
@@ -1266,7 +1343,7 @@ extension Verdict {
     var color: Color {
         switch self {
         case .safe: return .green
-        case .oneCopy, .unverified: return .orange
+        case .partial, .oneCopy, .unverified: return .orange
         case .failed: return .red
         case .cancelled, .empty: return .gray
         }
@@ -1275,6 +1352,7 @@ extension Verdict {
     var symbol: String {
         switch self {
         case .safe: return "checkmark.seal.fill"
+        case .partial: return "checkmark.circle"
         case .oneCopy: return "exclamationmark.shield.fill"
         case .unverified: return "questionmark.circle.fill"
         case .failed: return "xmark.octagon.fill"

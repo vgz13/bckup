@@ -94,6 +94,8 @@ struct AppSettings: Codable, Equatable {
     var cloudPath = "Footage"
     var autoOpenOnCard = true
     var hiddenVolumes: [String] = []
+    /// File types never copied unless ticked on the card screen (e.g. thm, lrv).
+    var skipExtensions: [String] = []
     var lastClient = ""
     var lastProject = ""
     var lastUsed: Double = 0
@@ -126,6 +128,7 @@ struct AppSettings: Codable, Equatable {
         cloudPath = try c.decodeIfPresent(String.self, forKey: .cloudPath) ?? d.cloudPath
         autoOpenOnCard = try c.decodeIfPresent(Bool.self, forKey: .autoOpenOnCard) ?? d.autoOpenOnCard
         hiddenVolumes = try c.decodeIfPresent([String].self, forKey: .hiddenVolumes) ?? d.hiddenVolumes
+        skipExtensions = try c.decodeIfPresent([String].self, forKey: .skipExtensions) ?? d.skipExtensions
         lastClient = try c.decodeIfPresent(String.self, forKey: .lastClient) ?? d.lastClient
         lastProject = try c.decodeIfPresent(String.self, forKey: .lastProject) ?? d.lastProject
         lastUsed = try c.decodeIfPresent(Double.self, forKey: .lastUsed) ?? d.lastUsed
@@ -320,6 +323,16 @@ struct CardScan {
     let suggestedDate: Date
     let firstDate: Date?
     let lastDate: Date?
+
+    /// The same card with only the files the person chose to copy.
+    func filtered(_ keep: (CardFile) -> Bool) -> CardScan {
+        let fs = files.filter(keep)
+        var c: [FileKind: Int] = [:]
+        for f in fs { c[f.kind, default: 0] += 1 }
+        return CardScan(root: root, name: name, files: fs, camera: camera, model: model,
+                        totalBytes: fs.reduce(0) { $0 + $1.size }, counts: c,
+                        suggestedDate: suggestedDate, firstDate: firstDate, lastDate: lastDate)
+    }
 }
 
 // MARK: - Offload spec / plan / result
@@ -458,11 +471,12 @@ struct ItemResult: Identifiable {
 }
 
 enum Verdict {
-    case safe(Int), oneCopy, unverified, failed(Int), cancelled, empty
+    case safe(Int), partial(Int, Int), oneCopy, unverified, failed(Int), cancelled, empty
 
     var title: String {
         switch self {
         case .safe: return "Safe to format"
+        case .partial: return "Selected files copied"
         case .oneCopy: return "Only 1 copy"
         case .unverified: return "Probably safe"
         case .failed(let n): return "\(n) files failed"
@@ -474,6 +488,7 @@ enum Verdict {
     var detail: String {
         switch self {
         case .safe(let n): return "Every file is in \(n) places and its contents were checked. You can format the card."
+        case .partial(let n, let left): return "Every file you selected is in \(n) places and was checked. \(left) files you left out are still only on the card, so format it only if you don't need them."
         case .oneCopy: return "Every file is safe in one place, but there's no second copy yet. Don't format the card until there's a backup."
         case .unverified: return "Some files were counted as already there by a quick check, without comparing contents. Check again in Thorough mode before formatting."
         case .failed: return "Don't format the card. See the failed files below, then try again."
@@ -494,6 +509,8 @@ struct OffloadResult {
     var reports: [String] = []
     var startedAt: Date? = nil
     var finishedAt: Date? = nil
+    /// Files on the card the person chose not to copy.
+    var excludedCount = 0
 
     var failures: Int { items.filter { $0.outcomes.values.contains(where: \.isFailure) }.count }
     var copiedCount: Int {
@@ -517,7 +534,7 @@ struct OffloadResult {
         let cloud = cloudOK == true ? 1 : 0
         let minPresent = items.map { $0.outcomes.values.filter(\.isPresent).count + cloud }.min() ?? 0
         let minSafe = items.map { $0.outcomes.values.filter(\.isSafe).count + cloud }.min() ?? 0
-        if minSafe >= 2 { return .safe(minSafe) }
+        if minSafe >= 2 { return excludedCount > 0 ? .partial(minSafe, excludedCount) : .safe(minSafe) }
         if minPresent >= 2 { return .unverified }
         return .oneCopy
     }

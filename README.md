@@ -57,6 +57,7 @@ Shown with demo cards and drives on macOS. The Windows app has the same screens,
 - Projects view with backup status per drive and one-click backup
 - Assets go to `Project / MATERIAL /` sorted by type (Video, Photo, Audio, Graphics, Documents, Fonts, Project Files, Archives, Other), with a folder per camera or phone for video and photos (iPhone, Android, Sony, Canon, DJI, GoPro… read from the files' own metadata)
 - Sort downloads into a project's MATERIAL folder
+- Choose what to copy: tick the folders on the card and the file types (MP4, XML, JPG, ARW…) to copy, or "Only video" / "Only photos"; set file types to always skip (e.g. THM, LRV) in Settings. When anything is left out, BCKUP says "Selected files copied" instead of "Safe to format"
 - Every folder name can be renamed (Rename folders… on the card screen, or Settings → Folder layout)
 - Card thumbnails, drag and drop, filterable file lists
 - Sharing: WhatsApp, Email, Google Drive link (plus AirDrop on macOS)

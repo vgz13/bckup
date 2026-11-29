@@ -472,7 +472,9 @@ enum Reporter {
         s += "\nFiles        : \(r.items.count) (\(byteText(scan.totalBytes)))\n"
         s += "Copied       : \(r.copiedCount) (\(byteText(r.copiedBytes)))\n"
         s += "Already there: \(r.existingOnlyCount)\n"
-        s += "Failed       : \(r.failures)\n\n"
+        s += "Failed       : \(r.failures)\n"
+        if r.excludedCount > 0 { s += "Left out     : \(r.excludedCount) (not selected, still only on the card)\n" }
+        s += "\n"
         let v = r.verdict
         s += "STATUS: \(v.title.uppercased())\n\(v.detail)\n"
         let failed = r.items.filter { $0.outcomes.values.contains(where: \.isFailure) }

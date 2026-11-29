@@ -139,6 +139,11 @@ struct CheckSettings: View {
         Form {
             Section {
                 Toggle("Only copy files that aren't there yet", isOn: $app.settings.skipExisting)
+                TextField("Never copy these file types", text: Binding(
+                    get: { app.settings.skipExtensions.joined(separator: ", ") },
+                    set: { app.settings.skipExtensions = $0.split(whereSeparator: { $0 == "," || $0 == " " }).map { String($0).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) }.filter { !$0.isEmpty } }
+                ), prompt: Text("e.g. thm, lrv"))
+                    .help("Left unticked on every new card. You can still tick them on the card screen.")
                 Picker("Cara mengecek", selection: $app.settings.checkMode) {
                     ForEach(CheckMode.allCases) { Text($0.label).tag($0) }
                 }
