@@ -42,6 +42,13 @@ pub struct JobForm {
     pub excluded_dirs: Vec<String>,
     #[serde(default)]
     pub excluded_exts: Vec<String>,
+    /// Days left out, as "YYYY-MM-DD" in local time (from the file's date).
+    #[serde(default)]
+    pub excluded_days: Vec<String>,
+}
+
+fn file_day(mtime: f64) -> String {
+    chrono::DateTime::from_timestamp(mtime as i64, 0).map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()).unwrap_or_default()
 }
 
 fn file_dir(rel: &str) -> String {
@@ -53,7 +60,7 @@ fn file_ext(rel: &str) -> String {
 }
 
 fn is_selected(f: &CardFile, form: &JobForm) -> bool {
-    !form.excluded_dirs.contains(&file_dir(&f.rel)) && !form.excluded_exts.contains(&file_ext(&f.rel))
+    !form.excluded_dirs.contains(&file_dir(&f.rel)) && !form.excluded_exts.contains(&file_ext(&f.rel)) && !form.excluded_days.contains(&file_day(f.mtime))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -412,6 +419,7 @@ fn default_form(s: &Settings, scan: &CardScan, items: bool) -> JobForm {
         separate_by_type: s.separate_by_type,
         as_assets: items,
         excluded_dirs: vec![],
+        excluded_days: vec![],
         excluded_exts: s.skip_extensions.iter().map(|e| e.trim().trim_start_matches('.').to_lowercase()).filter(|e| !e.is_empty()).collect(),
     }
 }

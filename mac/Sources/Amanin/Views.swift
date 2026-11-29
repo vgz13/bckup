@@ -475,6 +475,106 @@ struct SetupPanels: View {
     }
 }
 
+private func monthLabel(_ ym: String) -> String {
+    guard let d = dateFormatter("yyyy-MM").date(from: ym) else { return ym }
+    return dateFormatter("MMMM yyyy").string(from: d)
+}
+
+private func dayLabel(_ ymd: String) -> String {
+    guard let d = dateFormatter("yyyy-MM-dd").date(from: ymd) else { return ymd }
+    return dateFormatter("EEE d MMM yyyy").string(from: d)
+}
+
+struct SectionHeader: View {
+    let title: String
+    let all: () -> Void
+    let none: () -> Void
+
+    var body: some View {
+        HStack {
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            Spacer()
+            Button("All", action: all)
+            Button("None", action: none)
+        }
+        .buttonStyle(.link)
+        .font(.caption)
+    }
+}
+
+/// Two-level checklist: a box per top entry (on, off or partly on) that can be opened to tick its children.
+struct SelectTree: View {
+    let nodes: [OffloadJob.TreeNode]
+    @Binding var excluded: Set<String>
+    let mono: Bool
+    let topLabel: (String) -> String
+    let childLabel: (String, String) -> String
+    @State private var open = Set<String>()
+
+    var body: some View {
+        let rows = nodes.reduce(0) { $0 + 1 + (open.contains($1.key) ? $1.children.count : 0) }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 3) {
+                ForEach(nodes) { n in
+                    let keys = n.children.map(\.key)
+                    let off = keys.filter { excluded.contains($0) }.count
+                    HStack(spacing: 6) {
+                        Button {
+                            if open.contains(n.key) { open.remove(n.key) } else { open.insert(n.key) }
+                        } label: {
+                            Image(systemName: open.contains(n.key) ? "chevron.down" : "chevron.right")
+                                .font(.caption2).frame(width: 12)
+                        }
+                        .buttonStyle(.plain)
+                        .opacity(keys.count > 1 || (keys.first != n.key) ? 1 : 0)
+                        .disabled(!(keys.count > 1 || keys.first != n.key))
+                        CheckBox(state: off == 0 ? .on : off == keys.count ? .off : .mixed) {
+                            if off == 0 { excluded.formUnion(keys) } else { excluded.subtract(keys) }
+                        }
+                        Text(topLabel(n.key))
+                            .font(mono ? .system(.callout, design: .monospaced) : .callout)
+                            .lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 8)
+                        Text(off > 0 && off < keys.count ? "\(keys.count - off) of \(keys.count) · \(n.count) files" : "\(n.count) · \(byteText(n.bytes))")
+                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    if open.contains(n.key) {
+                        ForEach(n.children) { c in
+                            HStack(spacing: 6) {
+                                CheckBox(state: excluded.contains(c.key) ? .off : .on) {
+                                    if excluded.contains(c.key) { excluded.remove(c.key) } else { excluded.insert(c.key) }
+                                }
+                                Text(childLabel(n.key, c.key))
+                                    .font(mono ? .system(.caption, design: .monospaced) : .caption)
+                                    .lineLimit(1).truncationMode(.middle)
+                                Spacer(minLength: 8)
+                                Text("\(c.count) · \(byteText(c.bytes))").font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                            .padding(.leading, 38)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(height: min(CGFloat(rows) * 22 + 4, 240))
+    }
+}
+
+struct CheckBox: View {
+    enum State { case on, off, mixed }
+    let state: State
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            Image(systemName: state == .on ? "checkmark.square.fill" : state == .mixed ? "minus.square.fill" : "square")
+                .foregroundStyle(state == .off ? Color.secondary : Color.accentColor)
+                .font(.system(size: 14))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 /// Choose which folders on the card and which file types get copied.
 struct SelectionPanel: View {
     @ObservedObject var job: OffloadJob
@@ -500,31 +600,23 @@ struct SelectionPanel: View {
             .buttonStyle(.link)
             .font(.callout)
 
+            let folderTree = job.folderTree
             if folders.count > 1 {
-                Text("Folders").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(folders) { g in
-                            Toggle(isOn: Binding(
-                                get: { !job.excludedDirs.contains(g.key) },
-                                set: { on in if on { job.excludedDirs.remove(g.key) } else { job.excludedDirs.insert(g.key) } }
-                            )) {
-                                HStack {
-                                    Text(g.key.isEmpty ? "Top of the card" : g.key)
-                                        .font(.system(.callout, design: .monospaced))
-                                        .lineLimit(1).truncationMode(.middle)
-                                    Spacer(minLength: 8)
-                                    Text("\(g.count) · \(byteText(g.bytes))").font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                                }
-                            }
-                            .toggleStyle(.checkbox)
-                        }
-                    }
-                }
-                .frame(maxHeight: folders.count > 8 ? 200 : nil)
+                SectionHeader(title: "Folders", all: { job.excludedDirs = [] }, none: { job.excludedDirs = job.allDirs })
+                SelectTree(nodes: folderTree, excluded: $job.excludedDirs, mono: true,
+                           topLabel: { $0.isEmpty ? "Top of the card" : $0 },
+                           childLabel: { top, key in key == top ? "(files in \(top.isEmpty ? "the top" : top))" : String(key.dropFirst(top.count + (top.isEmpty ? 0 : 1))) })
             }
 
-            Text("File types").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            let dateTree = job.dateTree
+            if dateTree.reduce(0, { $0 + $1.children.count }) > 1 {
+                SectionHeader(title: "Dates", all: { job.excludedDays = [] }, none: { job.excludedDays = job.allDays })
+                SelectTree(nodes: dateTree, excluded: $job.excludedDays, mono: false,
+                           topLabel: { monthLabel($0) },
+                           childLabel: { _, key in dayLabel(key) })
+            }
+
+            SectionHeader(title: "File types", all: { job.excludedExts = [] }, none: { job.excludedExts = job.allExts })
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 8, alignment: .leading)], alignment: .leading, spacing: 6) {
                 ForEach(types) { g in
                     Toggle(isOn: Binding(

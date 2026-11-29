@@ -261,43 +261,95 @@ function formPanel(j) {
     </div></div></div>`;
 }
 
-// "What to copy": folders and file types on the card, with what's left out.
+// "What to copy": folders, dates and file types on the card, with what's left out.
 function fileDir(rel) { const i = rel.lastIndexOf("/"); return i < 0 ? "" : rel.slice(0, i); }
 function fileExt(rel) { const n = rel.split("/").pop(); const i = n.lastIndexOf("."); return i <= 0 ? "" : n.slice(i + 1).toLowerCase(); }
+function fileDay(mtime) { const d = new Date(mtime * 1000); const p = (x) => String(x).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; }
+
+// Selection kept per card while the screen is open (sent to the backend with the form).
+let sel = { source: null, dirs: new Set(), exts: new Set(), days: new Set(), open: new Set() };
+function ensureSel(j) {
+  if (sel.source === j.source) return;
+  const f = j.form || {};
+  sel = { source: j.source, dirs: new Set(f.excludedDirs || []), exts: new Set(f.excludedExts || []), days: new Set(f.excludedDays || []), open: new Set() };
+}
+
+function groupBy(files, key) {
+  const m = new Map();
+  for (const x of files) { const k = key(x); const g = m.get(k) || { key: k, count: 0, bytes: 0, kind: x.kind }; g.count++; g.bytes += x.size; m.set(k, g); }
+  return [...m.values()];
+}
+
+function buildTree(groups, topOf, newestFirst) {
+  const tops = new Map();
+  for (const g of groups) { const t = topOf(g.key); const n = tops.get(t) || { key: t, count: 0, bytes: 0, children: [] }; n.count += g.count; n.bytes += g.bytes; n.children.push(g); tops.set(t, n); }
+  const cmp = (a, b) => newestFirst ? (a.key < b.key ? 1 : -1) : a.key.localeCompare(b.key, undefined, { numeric: true });
+  const list = [...tops.values()];
+  list.forEach((n) => n.children.sort(cmp));
+  return list.sort(cmp);
+}
 
 function selectionInfo(j) {
-  const f = j.form || {};
-  const exDirs = new Set(f.excludedDirs || []), exExts = new Set(f.excludedExts || []);
+  ensureSel(j);
   const files = (j.scan && j.scan.files) || [];
-  const dirs = new Map(), exts = new Map();
   let selCount = 0, selBytes = 0;
   for (const x of files) {
-    const d = fileDir(x.rel), e = fileExt(x.rel);
-    const dg = dirs.get(d) || { key: d, count: 0, bytes: 0 };
-    dg.count++; dg.bytes += x.size; dirs.set(d, dg);
-    const eg = exts.get(e) || { key: e, count: 0, bytes: 0, kind: x.kind };
-    eg.count++; eg.bytes += x.size; exts.set(e, eg);
-    if (!exDirs.has(d) && !exExts.has(e)) { selCount++; selBytes += x.size; }
+    if (!sel.dirs.has(fileDir(x.rel)) && !sel.exts.has(fileExt(x.rel)) && !sel.days.has(fileDay(x.mtime))) { selCount++; selBytes += x.size; }
   }
-  return { exDirs, exExts, total: files.length, selCount, selBytes, left: files.length - selCount,
-    dirs: [...dirs.values()].sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true })),
-    exts: [...exts.values()].sort((a, b) => b.bytes - a.bytes) };
+  const dirs = groupBy(files, (x) => fileDir(x.rel));
+  const days = groupBy(files, (x) => fileDay(x.mtime));
+  return {
+    total: files.length, selCount, selBytes, left: files.length - selCount,
+    dirs, days, exts: groupBy(files, (x) => fileExt(x.rel)).sort((a, b) => b.bytes - a.bytes),
+    folderTree: buildTree(dirs, (k) => k.split("/")[0] || "", false),
+    dateTree: buildTree(days, (k) => k.slice(0, 7), true),
+  };
+}
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+function monthLabel(ym) { const [y, m] = ym.split("-"); return `${MONTHS[Number(m) - 1] || m} ${y}`; }
+function dayLabel(ymd) { const d = new Date(ymd + "T12:00:00"); return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" }); }
+
+function box(state) {
+  // state: "on" | "off" | "mixed"
+  const sym = state === "on" ? "✓" : state === "mixed" ? "–" : "";
+  return `<span class="tbox ${state}">${sym}</span>`;
+}
+
+function treeHtml(kind, tree, set, topLabel, childLabel, mono, disabled) {
+  const rows = tree.map((n) => {
+    const keys = n.children.map((c) => c.key);
+    const off = keys.filter((k) => set.has(k)).length;
+    const state = off === 0 ? "on" : off === keys.length ? "off" : "mixed";
+    const expandable = keys.length > 1 || keys[0] !== n.key;
+    const isOpen = sel.open.has(kind + ":" + n.key);
+    const right = off > 0 && off < keys.length ? `${keys.length - off} of ${keys.length} · ${n.count} files` : `${n.count} · ${bytes(n.bytes)}`;
+    let h = `<div class="trow"><button type="button" class="tchev" data-open="${kind}:${esc(n.key)}" ${expandable ? "" : "style=\"visibility:hidden\""}>${isOpen ? "▾" : "▸"}</button>
+      <button type="button" class="tcheck" data-top="${kind}" data-key="${esc(n.key)}" ${disabled}>${box(state)}<span class="${mono ? "mono" : ""}">${esc(topLabel(n.key))}</span></button>
+      <span class="small muted num">${right}</span></div>`;
+    if (isOpen) h += n.children.map((c) => `<div class="trow child"><button type="button" class="tcheck" data-leaf="${kind}" data-key="${esc(c.key)}" ${disabled}>${box(set.has(c.key) ? "off" : "on")}<span class="${mono ? "mono" : ""} small">${esc(childLabel(n.key, c.key))}</span></button><span class="small muted num">${c.count} · ${bytes(c.bytes)}</span></div>`).join("");
+    return h;
+  }).join("");
+  return `<div class="tree">${rows}</div>`;
+}
+
+function sectionHead(title, kind, disabled) {
+  return `<div class="row small" style="font-weight:600;color:var(--muted)"><span style="flex:1">${title}</span><button type="button" class="link small" data-secall="${kind}" ${disabled}>All</button><button type="button" class="link small" data-secnone="${kind}" ${disabled}>None</button></div>`;
 }
 
 function selectionPanel(j, disabled) {
   const s = selectionInfo(j);
   if (!s.total) return "";
   const head = s.left === 0 ? `Everything: ${s.total} files, ${bytes(s.selBytes)}` : `${s.selCount} of ${s.total} files, ${bytes(s.selBytes)}`;
-  const folders = s.dirs.length > 1 ? `<div class="small" style="font-weight:600;color:var(--muted)">Folders</div>
-    <div style="display:flex;flex-direction:column;gap:3px;${s.dirs.length > 8 ? "max-height:200px;overflow-y:auto" : ""}">
-    ${s.dirs.map((g) => `<label class="check" style="justify-content:space-between;width:100%"><span class="check"><input type="checkbox" class="sel-dir" data-dir="${esc(g.key)}" ${s.exDirs.has(g.key) ? "" : "checked"} ${disabled}><span class="mono">${esc(g.key || "Top of the card")}</span></span><span class="small muted num">${g.count} · ${bytes(g.bytes)}</span></label>`).join("")}</div>` : "";
-  const types = `<div class="small" style="font-weight:600;color:var(--muted)">File types</div>
-    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px 10px">
-    ${s.exts.map((g) => `<label class="check" title="${kindLabel[g.kind] || ""}"><input type="checkbox" class="sel-ext" data-ext="${esc(g.key)}" ${s.exExts.has(g.key) ? "" : "checked"} ${disabled}><b>${esc(g.key ? g.key.toUpperCase() : "No extension")}</b><span class="small muted num">${g.count} · ${bytes(g.bytes)}</span></label>`).join("")}</div>`;
+  const folders = s.dirs.length > 1 ? sectionHead("Folders", "dirs", disabled) + treeHtml("dirs", s.folderTree, sel.dirs,
+    (k) => k || "Top of the card", (top, k) => k === top ? `(files in ${top || "the top"})` : k.slice(top ? top.length + 1 : 0), true, disabled) : "";
+  const dates = s.days.length > 1 ? sectionHead("Dates", "days", disabled) + treeHtml("days", s.dateTree, sel.days, monthLabel, (_, k) => dayLabel(k), false, disabled) : "";
+  const types = sectionHead("File types", "exts", disabled) + `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px 10px">
+    ${s.exts.map((g) => `<button type="button" class="tcheck" data-leaf="exts" data-key="${esc(g.key)}" title="${kindLabel[g.kind] || ""}" ${disabled}>${box(sel.exts.has(g.key) ? "off" : "on")}<b>${esc(g.key ? g.key.toUpperCase() : "No extension")}</b><span class="small muted num">${g.count} · ${bytes(g.bytes)}</span></button>`).join("")}</div>`;
   return `<div><h2>What to copy</h2><div class="panel">
     <div class="row"><b>${head}</b>${s.left ? `<span class="orange">· ${s.left} left out</span>` : ""}<span style="flex:1"></span>
       <button type="button" class="link small" data-sel="all" ${disabled}>All</button><button type="button" class="link small" data-sel="video" ${disabled}>Only video</button><button type="button" class="link small" data-sel="photo" ${disabled}>Only photos</button></div>
-    ${folders}${types}
+    ${folders}${dates}${types}
     ${s.left ? `<div class="small muted">Files you leave out stay only on the card, so BCKUP won't call it safe to format.</div>` : ""}
   </div></div>`;
 }
@@ -314,9 +366,10 @@ function readForm(j) {
   f.skipExisting = $("#f-skip") ? $("#f-skip").checked : f.skipExisting;
   f.separateByType = $("#f-split") ? $("#f-split").checked : f.separateByType;
   f.asAssets = $("#f-assets") ? $("#f-assets").checked : !!f.asAssets;
-  if (document.querySelector(".sel-ext")) {
-    f.excludedDirs = [...document.querySelectorAll(".sel-dir")].filter((c) => !c.checked).map((c) => c.dataset.dir);
-    f.excludedExts = [...document.querySelectorAll(".sel-ext")].filter((c) => !c.checked).map((c) => c.dataset.ext);
+  if (sel.source === j.source) {
+    f.excludedDirs = [...sel.dirs];
+    f.excludedExts = [...sel.exts];
+    f.excludedDays = [...sel.days];
   }
   if ($("#f-cloud")) f.useCloud = $("#f-cloud").checked;
   f.backupsOff = [...document.querySelectorAll(".dest-toggle")].filter((c) => !c.checked && !c.disabled).map((c) => c.dataset.path);
@@ -342,17 +395,45 @@ function bindForm(j) {
   ["f-date", "f-skip", "f-split", "f-cloud", "f-assets"].forEach((id) => $("#" + id)?.addEventListener("change", () => pushForm(j, true)));
   $("#f-rename")?.addEventListener("click", renameModal);
   document.querySelectorAll(".dest-toggle").forEach((c) => c.addEventListener("change", () => pushForm(j, true)));
-  document.querySelectorAll(".sel-dir, .sel-ext").forEach((c) => c.addEventListener("change", () => { document.activeElement.blur(); pushForm(j, true); }));
+  const setFor = (k) => (k === "dirs" ? sel.dirs : k === "days" ? sel.days : sel.exts);
+  const files = (j.scan && j.scan.files) || [];
+  const keysOf = (k) => new Set(files.map((x) => (k === "dirs" ? fileDir(x.rel) : k === "days" ? fileDay(x.mtime) : fileExt(x.rel))));
+  const changed = () => { if (document.activeElement) document.activeElement.blur(); pushForm(j, true); };
+  document.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => {
+    const k = b.dataset.open;
+    sel.open.has(k) ? sel.open.delete(k) : sel.open.add(k);
+    renderView();
+  }));
+  document.querySelectorAll("[data-top]").forEach((b) => b.addEventListener("click", () => {
+    const kind = b.dataset.top, top = b.dataset.key, set = setFor(kind);
+    const info = selectionInfo(j);
+    const node = (kind === "dirs" ? info.folderTree : info.dateTree).find((n) => n.key === top);
+    if (!node) return;
+    const keys = node.children.map((c) => c.key);
+    const allOn = keys.every((k) => !set.has(k));
+    keys.forEach((k) => (allOn ? set.add(k) : set.delete(k)));
+    changed();
+  }));
+  document.querySelectorAll("[data-leaf]").forEach((b) => b.addEventListener("click", () => {
+    const set = setFor(b.dataset.leaf), k = b.dataset.key;
+    set.has(k) ? set.delete(k) : set.add(k);
+    changed();
+  }));
+  document.querySelectorAll("[data-secall]").forEach((b) => b.addEventListener("click", () => { setFor(b.dataset.secall).clear(); changed(); }));
+  document.querySelectorAll("[data-secnone]").forEach((b) => b.addEventListener("click", () => {
+    const set = setFor(b.dataset.secnone);
+    keysOf(b.dataset.secnone).forEach((k) => set.add(k));
+    changed();
+  }));
   document.querySelectorAll("[data-sel]").forEach((b) => b.addEventListener("click", () => {
     const want = b.dataset.sel;
     const kindOf = {};
-    for (const x of (j.scan && j.scan.files) || []) kindOf[fileExt(x.rel)] = x.kind;
-    document.querySelectorAll(".sel-dir").forEach((c) => { c.checked = true; });
-    document.querySelectorAll(".sel-ext").forEach((c) => {
-      const k = kindOf[c.dataset.ext];
-      c.checked = want === "all" || (want === "video" ? k === "video" || k === "sidecar" : k === "photo");
-    });
-    pushForm(j, true);
+    for (const x of files) kindOf[fileExt(x.rel)] = x.kind;
+    sel.dirs.clear();
+    sel.days.clear();
+    sel.exts.clear();
+    if (want !== "all") Object.entries(kindOf).forEach(([e, k]) => { if (!(want === "video" ? k === "video" || k === "sidecar" : k === "photo")) sel.exts.add(e); });
+    changed();
   }));
   document.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => { j.form.checkMode = b.dataset.mode; invoke("update_form", { source: j.source, form: { ...readForm(j), checkMode: b.dataset.mode } }).then(refresh); }));
   $("#f-primary")?.addEventListener("click", () => call("choose_primary"));

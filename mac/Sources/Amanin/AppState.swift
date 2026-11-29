@@ -127,8 +127,7 @@ final class AppState: ObservableObject {
                                       .volumeTotalCapacityKey, .volumeIsRootFileSystemKey, .volumeLocalizedFormatDescriptionKey]
         let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
         let dests = destinationRoots.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
-        var c: [VolumeInfo] = []
-        var o: [VolumeInfo] = []
+        var found: [VolumeInfo] = []
         for u in urls {
             guard let rv = try? u.resourceValues(forKeys: Set(keys)) else { continue }
             if rv.volumeIsRootFileSystem == true { continue }
@@ -138,13 +137,37 @@ final class AppState: ObservableObject {
             if (NSHomeDirectory() == path || NSHomeDirectory().hasPrefix(path + "/")) { continue }
             let uuid = rv.volumeUUIDString ?? path
             if settings.hiddenVolumes.contains(uuid) { continue }
-            let info = VolumeInfo(url: u, name: rv.volumeName ?? u.lastPathComponent, uuid: uuid,
-                                  isCard: CardScanner.looksLikeCard(u), capacity: Int64(rv.volumeTotalCapacity ?? 0),
-                                  format: rv.volumeLocalizedFormatDescription ?? "")
-            if info.isCard { c.append(info) } else { o.append(info) }
+            found.append(VolumeInfo(url: u, name: rv.volumeName ?? u.lastPathComponent, uuid: uuid,
+                                    isCard: false, capacity: Int64(rv.volumeTotalCapacity ?? 0),
+                                    format: rv.volumeLocalizedFormatDescription ?? ""))
         }
+        // Looking inside a drive can block (a sleeping disk, a permission prompt), so never on the main thread.
+        volumeGeneration += 1
+        let gen = volumeGeneration
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let checked = found.map { v in
+                VolumeInfo(url: v.url, name: v.name, uuid: v.uuid, isCard: CardScanner.looksLikeCard(v.url), capacity: v.capacity, format: v.format)
+            }
+            await MainActor.run {
+                guard let self, gen == self.volumeGeneration else { return }
+                self.applyVolumes(checked, newlyMounted: newlyMounted)
+            }
+        }
+    }
+
+    private var volumeGeneration = 0
+    private var firstVolumeRead = true
+
+    private func applyVolumes(_ vols: [VolumeInfo], newlyMounted: URL?) {
+        let c = vols.filter(\.isCard)
+        let o = vols.filter { !$0.isCard }
         cards = c
         otherVolumes = o
+        for card in c where existingJob(for: card.url) == nil { job(for: card.url).scanIfNeeded() }
+        if firstVolumeRead {
+            firstVolumeRead = false
+            if (selection == nil || selection == Nav.home), let first = c.first { selection = first.url }
+        }
 
         let present = Set(c.map(\.url) + o.map(\.url) + manualSources + Nav.all)
         for (k, j) in jobs where !present.contains(k) && !j.isBusy { jobs[k] = nil }
@@ -309,6 +332,7 @@ final class OffloadJob: ObservableObject {
     /// What to copy: folders and file types left out (everything else on the card is copied).
     @Published var excludedDirs = Set<String>() { didSet { fieldChanged() } }
     @Published var excludedExts = Set<String>() { didSet { fieldChanged() } }
+    @Published var excludedDays = Set<String>() { didSet { fieldChanged() } }
 
     private var cancelFlag = CancelFlag()
     private var lastSample: (t: CFAbsoluteTime, done: Int64)?
@@ -478,9 +502,12 @@ final class OffloadJob: ObservableObject {
 
     static func dir(of f: CardFile) -> String { (f.rel as NSString).deletingLastPathComponent }
     static func ext(of f: CardFile) -> String { f.url.pathExtension.lowercased() }
+    nonisolated(unsafe) private static let dayFormat = dateFormatter("yyyy-MM-dd")
+    static func day(of f: CardFile) -> String { dayFormat.string(from: f.mtime) }
 
     func isSelected(_ f: CardFile) -> Bool {
         !excludedDirs.contains(OffloadJob.dir(of: f)) && !excludedExts.contains(OffloadJob.ext(of: f))
+            && !excludedDays.contains(OffloadJob.day(of: f))
     }
 
     /// The card with only the chosen folders and file types.
@@ -510,7 +537,42 @@ final class OffloadJob: ObservableObject {
     func selectAll() {
         excludedDirs = []
         excludedExts = []
+        excludedDays = []
     }
+
+    /// A two-level list: top entries (first folder, or month) holding the real choices (folders, or days).
+    struct TreeNode: Identifiable {
+        var id: String { key }
+        let key: String
+        let count: Int
+        let bytes: Int64
+        let children: [Group]
+    }
+
+    private func tree(leaf: (CardFile) -> String, top: (String) -> String, newestFirst: Bool = false) -> [TreeNode] {
+        var tops: [String: [Group]] = [:]
+        for g in groups(leaf) { tops[top(g.key), default: []].append(g) }
+        let order: (String, String) -> Bool = { a, b in
+            newestFirst ? a > b : a.localizedStandardCompare(b) == .orderedAscending
+        }
+        return tops.map { k, gs in
+            TreeNode(key: k, count: gs.reduce(0) { $0 + $1.count }, bytes: gs.reduce(0) { $0 + $1.bytes },
+                     children: gs.sorted { order($0.key, $1.key) })
+        }
+        .sorted { order($0.key, $1.key) }
+    }
+
+    var folderTree: [TreeNode] {
+        tree(leaf: OffloadJob.dir(of:), top: { $0.split(separator: "/").first.map(String.init) ?? "" })
+    }
+
+    var dateTree: [TreeNode] {
+        tree(leaf: OffloadJob.day(of:), top: { String($0.prefix(7)) }, newestFirst: true)
+    }
+
+    var allDirs: Set<String> { Set(groups(OffloadJob.dir(of:)).map(\.key)) }
+    var allDays: Set<String> { Set(groups(OffloadJob.day(of:)).map(\.key)) }
+    var allExts: Set<String> { Set(groups(OffloadJob.ext(of:)).map(\.key)) }
 
     var shareSubject: String {
         let spec = result?.spec ?? makeSpec()
