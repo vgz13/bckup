@@ -312,7 +312,7 @@ final class OffloadJob: ObservableObject {
     weak var app: AppState?
 
     @Published var stage: Stage = .idle { didSet { app?.objectWillChange.send() } }
-    @Published var scan: CardScan?
+    @Published var scan: CardScan? { didSet { fileKeys = nil } }
     @Published var plan: OffloadPlan?
     @Published var result: OffloadResult?
     @Published var progress = EngineProgress()
@@ -505,20 +505,50 @@ final class OffloadJob: ObservableObject {
     nonisolated(unsafe) private static let dayFormat = dateFormatter("yyyy-MM-dd")
     static func day(of f: CardFile) -> String { dayFormat.string(from: f.mtime) }
 
+    /// Folder, type and day of every file, worked out once per scan (big drives have tens of thousands).
+    struct FileKey { let dir: String; let ext: String; let day: String; let size: Int64 }
+    private var fileKeys: [FileKey]?
+    private var keys: [FileKey] {
+        if let k = fileKeys { return k }
+        let k = (scan?.files ?? []).map { FileKey(dir: OffloadJob.dir(of: $0), ext: OffloadJob.ext(of: $0), day: OffloadJob.day(of: $0), size: $0.size) }
+        fileKeys = k
+        return k
+    }
+
+    private func passes(_ k: FileKey) -> Bool {
+        !excludedDirs.contains(k.dir) && !excludedExts.contains(k.ext) && !excludedDays.contains(k.day)
+    }
+
     func isSelected(_ f: CardFile) -> Bool {
         !excludedDirs.contains(OffloadJob.dir(of: f)) && !excludedExts.contains(OffloadJob.ext(of: f))
             && !excludedDays.contains(OffloadJob.day(of: f))
     }
 
-    /// The card with only the chosen folders and file types.
-    var selectedScan: CardScan? { scan?.filtered(isSelected) }
-    var selectedCount: Int { scan?.files.filter(isSelected).count ?? 0 }
-    var excludedCount: Int { (scan?.files.count ?? 0) - selectedCount }
-    var selectedBytes: Int64 { scan?.files.filter(isSelected).reduce(0) { $0 + $1.size } ?? 0 }
+    /// The card with only the chosen folders, dates and file types.
+    var selectedScan: CardScan? {
+        guard let s = scan else { return nil }
+        let k = keys
+        var i = -1
+        return s.filtered { _ in i += 1; return passes(k[i]) }
+    }
+    var selectedCount: Int { keys.reduce(0) { $0 + (passes($1) ? 1 : 0) } }
+    var excludedCount: Int { keys.count - selectedCount }
+    var selectedBytes: Int64 { keys.reduce(0) { $0 + (passes($1) ? $1.size : 0) } }
 
-    private func groups(_ key: (CardFile) -> String) -> [Group] {
+    /// Why nothing is selected, when one section on its own leaves nothing (the three sections all have to agree).
+    var emptyReason: String? {
+        guard !keys.isEmpty, selectedCount == 0 else { return nil }
+        var why: [String] = []
+        if keys.allSatisfy({ excludedDirs.contains($0.dir) }) { why.append("no folders") }
+        if keys.allSatisfy({ excludedDays.contains($0.day) }) { why.append("no dates") }
+        if keys.allSatisfy({ excludedExts.contains($0.ext) }) { why.append("no file types") }
+        if why.isEmpty { return "Nothing matches: a file is copied only when its folder, date and type are all ticked." }
+        return "Nothing selected: \(why.joined(separator: ", ")) ticked. A file is copied only when its folder, date and type are all ticked."
+    }
+
+    private func groups(_ key: (FileKey) -> String) -> [Group] {
         var m: [String: (Int, Int64)] = [:]
-        for f in scan?.files ?? [] {
+        for f in keys {
             let k = key(f)
             m[k, default: (0, 0)].0 += 1
             m[k, default: (0, 0)].1 += f.size
@@ -526,8 +556,8 @@ final class OffloadJob: ObservableObject {
         return m.map { Group(key: $0.key, count: $0.value.0, bytes: $0.value.1) }
     }
 
-    var folderGroups: [Group] { groups(OffloadJob.dir(of:)).sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending } }
-    var typeGroups: [Group] { groups(OffloadJob.ext(of:)).sorted { $0.bytes > $1.bytes } }
+    var folderGroups: [Group] { groups(\.dir).sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending } }
+    var typeGroups: [Group] { groups(\.ext).sorted { $0.bytes > $1.bytes } }
 
     func selectOnly(_ kinds: Set<FileKind>) {
         let all = typeGroups.map(\.key)
@@ -540,7 +570,7 @@ final class OffloadJob: ObservableObject {
         excludedDays = []
     }
 
-    /// A two-level list: top entries (first folder, or month) holding the real choices (folders, or days).
+    /// A two-level list: months holding the days.
     struct TreeNode: Identifiable {
         var id: String { key }
         let key: String
@@ -549,30 +579,62 @@ final class OffloadJob: ObservableObject {
         let children: [Group]
     }
 
-    private func tree(leaf: (CardFile) -> String, top: (String) -> String, newestFirst: Bool = false) -> [TreeNode] {
+    var dateTree: [TreeNode] {
         var tops: [String: [Group]] = [:]
-        for g in groups(leaf) { tops[top(g.key), default: []].append(g) }
-        let order: (String, String) -> Bool = { a, b in
-            newestFirst ? a > b : a.localizedStandardCompare(b) == .orderedAscending
-        }
+        for g in groups(\.day) { tops[String(g.key.prefix(7)), default: []].append(g) }
         return tops.map { k, gs in
             TreeNode(key: k, count: gs.reduce(0) { $0 + $1.count }, bytes: gs.reduce(0) { $0 + $1.bytes },
-                     children: gs.sorted { order($0.key, $1.key) })
+                     children: gs.sorted { $0.key > $1.key })
         }
-        .sorted { order($0.key, $1.key) }
+        .sorted { $0.key > $1.key }
     }
 
-    var folderTree: [TreeNode] {
-        tree(leaf: OffloadJob.dir(of:), top: { $0.split(separator: "/").first.map(String.init) ?? "" })
+    /// The card's folders as a real tree, any depth. `dirs` is every folder with files at or below this one
+    /// (the keys the selection works on); `own` counts the files sitting directly in it.
+    final class FolderNode: Identifiable {
+        var id: String { path }
+        let name: String
+        let path: String
+        var count = 0
+        var bytes: Int64 = 0
+        var ownCount = 0
+        var ownBytes: Int64 = 0
+        var dirs: [String] = []
+        var children: [FolderNode] = []
+        init(name: String, path: String) { self.name = name; self.path = path }
     }
 
-    var dateTree: [TreeNode] {
-        tree(leaf: OffloadJob.day(of:), top: { String($0.prefix(7)) }, newestFirst: true)
+    var folderRoot: FolderNode {
+        let root = FolderNode(name: "", path: "")
+        var index: [String: FolderNode] = ["": root]
+        for g in groups(\.dir) {
+            var node = root
+            node.count += g.count; node.bytes += g.bytes; node.dirs.append(g.key)
+            var path = ""
+            for part in g.key.split(separator: "/").map(String.init) where !g.key.isEmpty {
+                path = path.isEmpty ? part : path + "/" + part
+                let next: FolderNode
+                if let n = index[path] { next = n } else {
+                    next = FolderNode(name: part, path: path)
+                    index[path] = next
+                    node.children.append(next)
+                }
+                next.count += g.count; next.bytes += g.bytes; next.dirs.append(g.key)
+                node = next
+            }
+            node.ownCount += g.count; node.ownBytes += g.bytes
+        }
+        func sort(_ n: FolderNode) {
+            n.children.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            n.children.forEach(sort)
+        }
+        sort(root)
+        return root
     }
 
-    var allDirs: Set<String> { Set(groups(OffloadJob.dir(of:)).map(\.key)) }
-    var allDays: Set<String> { Set(groups(OffloadJob.day(of:)).map(\.key)) }
-    var allExts: Set<String> { Set(groups(OffloadJob.ext(of:)).map(\.key)) }
+    var allDirs: Set<String> { Set(keys.map(\.dir)) }
+    var allDays: Set<String> { Set(keys.map(\.day)) }
+    var allExts: Set<String> { Set(keys.map(\.ext)) }
 
     var shareSubject: String {
         let spec = result?.spec ?? makeSpec()

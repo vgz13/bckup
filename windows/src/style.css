@@ -199,6 +199,7 @@ td.r, th.r { text-align: right; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2.4s; } }
 
+.tfolder { color: var(--muted); flex: none; opacity: .8; }
 .tree { display: flex; flex-direction: column; gap: 2px; max-height: 240px; overflow-y: auto; }
 .trow { display: flex; align-items: center; gap: 6px; }
 .trow.child { padding-left: 38px; }

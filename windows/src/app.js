@@ -117,6 +117,12 @@ function setBar(html) {
 }
 
 function renderView() {
+  // Keep the folder/date lists where they were scrolled to.
+  const keep = [...document.querySelectorAll(".tree")].map((t) => t.scrollTop);
+  renderViewInner();
+  document.querySelectorAll(".tree").forEach((t, i) => { if (keep[i]) t.scrollTop = keep[i]; });
+}
+function renderViewInner() {
   if (!S.settings.primaryRoot && route.view !== "settings") return renderSetup();
   if (route.view === "settings") return renderSettings();
   if (route.view === "projects") return renderProjects();
@@ -289,6 +295,66 @@ function buildTree(groups, topOf, newestFirst) {
   return list.sort(cmp);
 }
 
+// The card's folders as a real tree, any depth. `dirs` lists every folder with files at or below a node
+// (the keys the selection works on); `own` counts the files sitting directly in it.
+function buildFolders(dirGroups) {
+  const mk = (name, path) => ({ name, path, count: 0, bytes: 0, own: 0, ownBytes: 0, dirs: [], children: [] });
+  const root = mk("", ""), index = new Map([["", root]]);
+  for (const g of dirGroups) {
+    let node = root, path = "";
+    node.count += g.count; node.bytes += g.bytes; node.dirs.push(g.key);
+    for (const part of g.key ? g.key.split("/") : []) {
+      path = path ? path + "/" + part : part;
+      let next = index.get(path);
+      if (!next) { next = mk(part, path); index.set(path, next); node.children.push(next); }
+      next.count += g.count; next.bytes += g.bytes; next.dirs.push(g.key);
+      node = next;
+    }
+    node.own += g.count; node.ownBytes += g.bytes;
+  }
+  const sort = (n) => { n.children.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })); n.children.forEach(sort); };
+  sort(root);
+  return { root, index };
+}
+
+function folderTreeHtml(folder, set, disabled) {
+  const rows = [];
+  const row = (n, depth, ownOnly) => {
+    const keys = ownOnly ? [n.path] : n.dirs;
+    const off = keys.filter((k) => set.has(k)).length;
+    const state = off === 0 ? "on" : off === keys.length ? "off" : "mixed";
+    const canOpen = !ownOnly && n.children.length > 0;
+    const isOpen = sel.open.has("dirs:" + n.path);
+    const count = ownOnly ? n.own : n.count, size = ownOnly ? n.ownBytes : n.bytes;
+    const label = ownOnly ? `<span class="muted" style="font-style:italic">${n.path ? "Files directly in " + esc(n.name) : "Files at the top of the card"}</span>`
+      : `<svg class="tfolder" width="13" height="11" viewBox="0 0 13 11"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0h3l1.5 1.5h5.5A1.5 1.5 0 0 1 13 3v6.5A1.5 1.5 0 0 1 11.5 11h-10A1.5 1.5 0 0 1 0 9.5z" fill="currentColor"/></svg><span>${esc(n.name)}</span>`;
+    rows.push(`<div class="trow" style="padding-left:${depth * 18}px" title="${esc(n.path || "Top of the card")}"><button type="button" class="tchev" data-open="dirs:${esc(n.path)}" ${canOpen ? "" : "style=\"visibility:hidden\""}>${isOpen ? "▾" : "▸"}</button>
+      <button type="button" class="tcheck" data-folder="${esc(n.path)}" data-own="${ownOnly ? 1 : 0}" ${disabled}>${box(state)}${label}</button>
+      <span class="small muted num">${off > 0 && off < keys.length ? "part · " + count + " files" : count + " · " + bytes(size)}</span></div>`);
+  };
+  const add = (n, depth) => {
+    row(n, depth, false);
+    if (!sel.open.has("dirs:" + n.path)) return;
+    if (n.own > 0) row(n, depth + 1, true);
+    n.children.forEach((c) => add(c, depth + 1));
+  };
+  if (folder.root.own > 0) row(folder.root, 0, true);
+  folder.root.children.forEach((c) => add(c, 0));
+  return `<div class="tree" data-tree="dirs" style="max-height:340px">${rows.join("")}</div>`;
+}
+
+// Why nothing is selected (a file is copied only when its folder, date and type are all ticked).
+function emptyReason(j) {
+  const files = (j.scan && j.scan.files) || [];
+  if (!files.length) return "";
+  const why = [];
+  if (files.every((x) => sel.dirs.has(fileDir(x.rel)))) why.push("no folders");
+  if (files.every((x) => sel.days.has(fileDay(x.mtime)))) why.push("no dates");
+  if (files.every((x) => sel.exts.has(fileExt(x.rel)))) why.push("no file types");
+  const rule = "A file is copied only when its folder, date and type are all ticked.";
+  return why.length ? `Nothing selected: ${why.join(", ")} ticked. ${rule}` : `Nothing matches. ${rule}`;
+}
+
 function selectionInfo(j) {
   ensureSel(j);
   const files = (j.scan && j.scan.files) || [];
@@ -301,7 +367,7 @@ function selectionInfo(j) {
   return {
     total: files.length, selCount, selBytes, left: files.length - selCount,
     dirs, days, exts: groupBy(files, (x) => fileExt(x.rel)).sort((a, b) => b.bytes - a.bytes),
-    folderTree: buildTree(dirs, (k) => k.split("/")[0] || "", false),
+    folder: buildFolders(dirs),
     dateTree: buildTree(days, (k) => k.slice(0, 7), true),
   };
 }
@@ -341,8 +407,7 @@ function selectionPanel(j, disabled) {
   const s = selectionInfo(j);
   if (!s.total) return "";
   const head = s.left === 0 ? `Everything: ${s.total} files, ${bytes(s.selBytes)}` : `${s.selCount} of ${s.total} files, ${bytes(s.selBytes)}`;
-  const folders = s.dirs.length > 1 ? sectionHead("Folders", "dirs", disabled) + treeHtml("dirs", s.folderTree, sel.dirs,
-    (k) => k || "Top of the card", (top, k) => k === top ? `(files in ${top || "the top"})` : k.slice(top ? top.length + 1 : 0), true, disabled) : "";
+  const folders = s.dirs.length > 1 ? sectionHead("Folders", "dirs", disabled) + folderTreeHtml(s.folder, sel.dirs, disabled) : "";
   const dates = s.days.length > 1 ? sectionHead("Dates", "days", disabled) + treeHtml("days", s.dateTree, sel.days, monthLabel, (_, k) => dayLabel(k), false, disabled) : "";
   const types = sectionHead("File types", "exts", disabled) + `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px 10px">
     ${s.exts.map((g) => `<button type="button" class="tcheck" data-leaf="exts" data-key="${esc(g.key)}" title="${kindLabel[g.kind] || ""}" ${disabled}>${box(sel.exts.has(g.key) ? "off" : "on")}<b>${esc(g.key ? g.key.toUpperCase() : "No extension")}</b><span class="small muted num">${g.count} · ${bytes(g.bytes)}</span></button>`).join("")}</div>`;
@@ -350,7 +415,7 @@ function selectionPanel(j, disabled) {
     <div class="row"><b>${head}</b>${s.left ? `<span class="orange">· ${s.left} left out</span>` : ""}<span style="flex:1"></span>
       <button type="button" class="link small" data-sel="all" ${disabled}>All</button><button type="button" class="link small" data-sel="video" ${disabled}>Only video</button><button type="button" class="link small" data-sel="photo" ${disabled}>Only photos</button></div>
     ${folders}${dates}${types}
-    ${s.left ? `<div class="small muted">Files you leave out stay only on the card, so BCKUP won't call it safe to format.</div>` : ""}
+    ${s.selCount === 0 ? `<div class="orange">⚠ ${esc(emptyReason(j))}</div>` : s.left ? `<div class="small muted">Files you leave out stay only on the card, so BCKUP won't call it safe to format.</div>` : ""}
   </div></div>`;
 }
 
@@ -404,10 +469,18 @@ function bindForm(j) {
     sel.open.has(k) ? sel.open.delete(k) : sel.open.add(k);
     renderView();
   }));
+  document.querySelectorAll("[data-folder]").forEach((b) => b.addEventListener("click", () => {
+    const node = selectionInfo(j).folder.index.get(b.dataset.folder);
+    if (!node) return;
+    const keys = b.dataset.own === "1" ? [node.path] : node.dirs;
+    const allOn = keys.every((k) => !sel.dirs.has(k));
+    keys.forEach((k) => (allOn ? sel.dirs.add(k) : sel.dirs.delete(k)));
+    changed();
+  }));
   document.querySelectorAll("[data-top]").forEach((b) => b.addEventListener("click", () => {
     const kind = b.dataset.top, top = b.dataset.key, set = setFor(kind);
     const info = selectionInfo(j);
-    const node = (kind === "dirs" ? info.folderTree : info.dateTree).find((n) => n.key === top);
+    const node = info.dateTree.find((n) => n.key === top);
     if (!node) return;
     const keys = node.children.map((c) => c.key);
     const allOn = keys.every((k) => !set.has(k));

@@ -560,6 +560,88 @@ struct SelectTree: View {
     }
 }
 
+/// The card's folders, opened one level at a time. Each box covers everything inside that folder.
+struct FolderTree: View {
+    let root: OffloadJob.FolderNode
+    @Binding var excluded: Set<String>
+    @State private var open = Set((ProcessInfo.processInfo.environment["BCKUP_TEST_OPEN"] ?? "").split(separator: "|").map(String.init))
+
+    private struct Row: Identifiable {
+        let id: String
+        let node: OffloadJob.FolderNode
+        let depth: Int
+        let ownOnly: Bool   // "files directly in this folder"
+    }
+
+    private var rows: [Row] {
+        var out: [Row] = []
+        func add(_ n: OffloadJob.FolderNode, _ depth: Int) {
+            out.append(Row(id: n.path, node: n, depth: depth, ownOnly: false))
+            guard open.contains(n.path) else { return }
+            if n.ownCount > 0 { out.append(Row(id: n.path + "\u{0}own", node: n, depth: depth + 1, ownOnly: true)) }
+            n.children.forEach { add($0, depth + 1) }
+        }
+        if root.ownCount > 0 { out.append(Row(id: "\u{0}top", node: root, depth: 0, ownOnly: true)) }
+        root.children.forEach { add($0, 0) }
+        return out
+    }
+
+    var body: some View {
+        let rows = rows
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 3) {
+                ForEach(rows) { r in row(r) }
+            }
+            .padding(.trailing, 6)
+        }
+        .frame(height: min(CGFloat(rows.count) * 22 + 4, 340))
+    }
+
+    @ViewBuilder private func row(_ r: Row) -> some View {
+        let n = r.node
+        let keys = r.ownOnly ? [n.path] : n.dirs
+        let off = keys.filter { excluded.contains($0) }.count
+        let canOpen = !r.ownOnly && !n.children.isEmpty
+        HStack(spacing: 6) {
+            Button {
+                if open.contains(n.path) { open.remove(n.path) } else { open.insert(n.path) }
+            } label: {
+                Image(systemName: open.contains(n.path) ? "chevron.down" : "chevron.right")
+                    .font(.caption2.weight(.semibold)).frame(width: 14, height: 18).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .opacity(canOpen ? 1 : 0)
+            .disabled(!canOpen)
+            CheckBox(state: off == 0 ? .on : off == keys.count ? .off : .mixed) {
+                if off == 0 { excluded.formUnion(keys) } else { excluded.subtract(keys) }
+            }
+            Group {
+                if r.ownOnly {
+                    Text(n.path.isEmpty ? "Files at the top of the card" : "Files directly in \(n.name)").italic().foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 5) {
+                        Image(systemName: "folder.fill").foregroundStyle(.secondary).font(.caption)
+                        Text(n.name)
+                    }
+                }
+            }
+            .font(.callout)
+            .lineLimit(1).truncationMode(.middle)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if canOpen { if open.contains(n.path) { open.remove(n.path) } else { open.insert(n.path) } }
+            }
+            Spacer(minLength: 8)
+            let count = r.ownOnly ? n.ownCount : n.count
+            let bytes = r.ownOnly ? n.ownBytes : n.bytes
+            Text(off > 0 && off < keys.count ? "part · \(count) files" : "\(count) · \(byteText(bytes))")
+                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .padding(.leading, CGFloat(r.depth) * 18)
+        .help(n.path.isEmpty ? "Top of the card" : n.path)
+    }
+}
+
 struct CheckBox: View {
     enum State { case on, off, mixed }
     let state: State
@@ -600,12 +682,9 @@ struct SelectionPanel: View {
             .buttonStyle(.link)
             .font(.callout)
 
-            let folderTree = job.folderTree
             if folders.count > 1 {
                 SectionHeader(title: "Folders", all: { job.excludedDirs = [] }, none: { job.excludedDirs = job.allDirs })
-                SelectTree(nodes: folderTree, excluded: $job.excludedDirs, mono: true,
-                           topLabel: { $0.isEmpty ? "Top of the card" : $0 },
-                           childLabel: { top, key in key == top ? "(files in \(top.isEmpty ? "the top" : top))" : String(key.dropFirst(top.count + (top.isEmpty ? 0 : 1))) })
+                FolderTree(root: job.folderRoot, excluded: $job.excludedDirs)
             }
 
             let dateTree = job.dateTree
@@ -632,7 +711,12 @@ struct SelectionPanel: View {
                     .help(MediaTypes.kind(ofExtension: g.key).label)
                 }
             }
-            if job.excludedCount > 0 {
+            if let why = job.emptyReason {
+                Label(why, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if job.excludedCount > 0 {
                 Text("Files you leave out stay only on the card, so BCKUP won't call it safe to format.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
