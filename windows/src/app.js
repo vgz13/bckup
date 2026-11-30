@@ -172,8 +172,8 @@ function renderJob() {
   const scan = j.scan;
 
   let h = `<div class="head"><div class="t"><h1>${esc(j.name)}</h1><div class="meta">${esc(metaLine(scan, j))}</div></div>
-    <button type="button" class="btn icon" id="jb-rescan" title="Re-read the card" ${stageBusy(j.stage) ? "disabled" : ""}>${icon("refresh")}</button>
-    <button type="button" class="btn" id="jb-side" title="Open the card and its destination folder side by side">Open side by side</button>
+    <div class="menuwrap"><button type="button" class="btn icon" id="jb-more" title="More">⋯</button>
+      <div class="menu" id="jb-menu" hidden><button type="button" id="jb-side">Open side by side in Explorer</button><button type="button" id="jb-rescan" ${stageBusy(j.stage) ? "disabled" : ""}>Read the card again</button></div></div>
     ${j.isVolume ? `<button type="button" class="btn" id="jb-eject" ${stageBusy(j.stage) ? "disabled" : ""}>${icon("eject")} Eject</button>` : ""}</div>`;
 
   if (!scan) {
@@ -229,17 +229,21 @@ function formPanel(j) {
     const main = dd.role === "Main";
     const on = main || !(f.backupsOff || []).includes(dd.path);
     const need = j.plan ? (j.plan.summaries.find((x) => x.root === dd.path) || {}).bytes || 0 : 0;
-    return `<div class="dest ${dd.connected ? "" : "off"}">
-      <input type="checkbox" class="dest-toggle" data-path="${esc(dd.path)}" ${on && dd.connected ? "checked" : ""} ${main || !dd.connected ? "disabled" : ""} ${disabled}>
-      <div style="min-width:0"><div><span class="name">${esc(dd.name)}</span><span class="role">${main ? "main" : "backup"}</span>${dd.connected ? "" : ` <span class="orange small">Not connected</span>`}</div>
-        <div class="path">${esc(dd.path)}</div>${dd.connected ? `<div style="max-width:340px">${capBar(dd.total, dd.free, need)}</div>` : ""}</div>
-      <div class="free">${dd.connected ? `${bytes(dd.free)}<div class="small muted">free</div>` : ""}</div></div>`;
+    const right = !dd.connected ? `<span class="orange">Not connected</span>` : need > dd.free ? `<span class="red">Not enough space</span>` : `<span class="muted num">${bytes(dd.free)} free</span>`;
+    return `<div class="dest2 ${dd.connected ? "" : "off"}" title="${esc(dd.path)}">
+      <div class="row"><input type="checkbox" class="dest-toggle" data-path="${esc(dd.path)}" ${on && dd.connected ? "checked" : ""} ${main || !dd.connected ? "disabled" : ""} ${disabled}>
+        <span class="name">${esc(dd.name)}</span><span class="muted">${main ? "main" : "backup"}</span><span style="flex:1"></span>${right}</div>
+      ${need > 0 && dd.connected ? `<div style="padding-left:26px">${capBar(dd.total, dd.free, need)}</div>` : ""}</div>`;
   }).join("");
-  const cloud = s.cloudEnabled ? `<div class="dest"><input type="checkbox" id="f-cloud" ${f.useCloud ? "checked" : ""} ${disabled}>
-      <div><div class="name">Google Drive</div><div class="path ${S.cloudIssue ? "orange" : ""}">${esc(S.cloudIssue || S.cloudDisplay)}</div></div><div class="free small muted">MD5 checked</div></div>` : "";
+  const cloud = s.cloudEnabled ? `<div class="dest2"><div class="row"><input type="checkbox" id="f-cloud" ${f.useCloud ? "checked" : ""} ${disabled}>
+      <span class="name">Google Drive</span><span class="${S.cloudIssue ? "orange" : "muted"} small">${esc(S.cloudIssue || S.cloudDisplay)}</span><span style="flex:1"></span><span class="muted small">MD5 checked</span></div></div>` : "";
   const copies = J.copies;
+  const optSummary = [f.skipExisting ? `Skip files already copied (${f.checkMode === "thorough" ? "thorough" : "quick"} check)` : "Copy every file", !f.asAssets && f.separateByType ? "split by type" : ""].filter(Boolean).join(" · ");
   return `<div id="form" style="display:flex;flex-direction:column;gap:18px">
-    <div><h2>Project</h2><div class="panel">
+    <div class="panel">
+      <input type="checkbox" id="f-assets" ${f.asAssets ? "checked" : ""} hidden>
+      <div class="seg" style="align-self:flex-start" title="Assets: logos, music, briefs and client footage, sorted into the ${esc(S.settings.materialFolder || "MATERIAL")} folder">
+        <button type="button" data-asmode="0" class="${f.asAssets ? "" : "on"}" ${disabled}>Camera card</button><button type="button" data-asmode="1" class="${f.asAssets ? "on" : ""}" ${disabled}>Assets</button></div>
       <div class="grid2">
         ${s.useClientFolder ? `<label>Client</label><input type="text" id="f-client" list="dl-clients" value="${esc(f.client)}" placeholder="Client name" ${disabled}><span></span><span></span>` : ""}
         <label>Project</label><input type="text" id="f-project" list="dl-projects" value="${esc(f.project)}" placeholder="Project / shoot name" ${disabled} style="grid-column: span 3">
@@ -249,22 +253,28 @@ function formPanel(j) {
       <datalist id="dl-clients">${J.clients.map((c) => `<option value="${esc(c)}">`).join("")}</datalist>
       <datalist id="dl-projects">${J.projects.map((c) => `<option value="${esc(c)}">`).join("")}</datalist>
       <div class="crumb" title="${esc(J.previewPath)}"><div class="p">${crumbs}</div>
-        <div class="small muted">${J.projectExists ? "This project already exists; new files go into the same folder." : anyNew ? "Highlighted folders will be created." : ""}</div></div>
-      <div class="row" style="justify-content:flex-end"><button type="button" class="link small" id="f-rename">Rename folders…</button></div>
-    </div></div>
+        <div class="row small muted"><span>${J.projectExists ? "Project already exists; new files go into it." : anyNew ? "Blue folders will be created." : ""}</span><span style="flex:1"></span><button type="button" class="link small" id="f-rename">Rename folders…</button></div></div>
+    </div>
+    <div><h2>Save to</h2><div class="panel" style="gap:8px">${dests}${cloud}
+      <div class="row small">${copies >= 2 ? `<span class="green">✓ ${copies} copies</span>` : `<span class="orange">● 1 copy, no backup yet</span>`}<span style="flex:1"></span>
+        <button type="button" class="link" id="f-backup">Add backup drive…</button><button type="button" class="link" id="f-primary">Change main folder…</button></div></div></div>
+    <div style="display:flex;flex-direction:column;gap:8px">
     ${selectionPanel(j, disabled)}
-    <div><h2>Save to</h2><div class="panel">${dests}${cloud}
-      <div class="row small"><button type="button" class="link" id="f-primary">Change main folder…</button><button type="button" class="link" id="f-backup">Add backup drive…</button>
-        <span style="flex:1"></span>${copies >= 2 ? `<span class="green">${copies} copies</span>` : `<span class="orange">1 copy, no backup yet</span>`}</div></div></div>
-    <div><h2>Options</h2><div class="panel">
+    ${foldPanel("opts", "Options", esc(optSummary), "", `
       <div class="row"><label class="check"><input type="checkbox" id="f-skip" ${f.skipExisting ? "checked" : ""} ${disabled}> Skip files that are already there</label><span style="flex:1"></span>
-        <div class="seg"><button type="button" data-mode="thorough" class="${f.checkMode === "thorough" ? "on" : ""}" ${!f.skipExisting || disabled ? "disabled" : ""}>Thorough (hash)</button><button type="button" data-mode="fast" class="${f.checkMode === "fast" ? "on" : ""}" ${!f.skipExisting || disabled ? "disabled" : ""}>Quick</button></div></div>
+        <div class="seg"><button type="button" data-mode="thorough" class="${f.checkMode === "thorough" ? "on" : ""}" ${!f.skipExisting || disabled ? "disabled" : ""}>Thorough</button><button type="button" data-mode="fast" class="${f.checkMode === "fast" ? "on" : ""}" ${!f.skipExisting || disabled ? "disabled" : ""}>Quick</button></div></div>
       <div class="small muted">${f.skipExisting ? (f.checkMode === "thorough" ? "Safest. Files on the card are read and compared by content with what's already at the destination, so moved or renamed files are still recognised." : "Faster for big cards, but skipped files aren't compared by content, so a card can't be marked \"Safe to format\".") : "Every file on the card is copied. Files whose names already exist aren't overwritten; they get a _2 suffix."}</div>
-      <div class="sep"></div>
-      <label class="check"><input type="checkbox" id="f-assets" ${f.asAssets ? "checked" : ""} ${disabled}> Save as assets in the ${esc(S.settings.materialFolder || "MATERIAL")} folder</label>
-      <div class="small muted">${f.asAssets ? `For logos, music, briefs and client footage. Files are sorted into ${S.settings.splitMaterial ? "Video, Photo, Audio, Graphics, Documents and more" : "one folder"}${S.settings.splitMaterial && S.settings.groupByDevice ? ", with a folder per camera or phone" : ""}.` : "For camera cards. Turn on for loose files that aren't from a card."}</div>
-      ${f.asAssets ? "" : `<label class="check"><input type="checkbox" id="f-split" ${f.separateByType ? "checked" : ""} ${disabled}> Split into Video / Photo / Audio folders</label>`}
-    </div></div></div>`;
+      ${f.asAssets ? "" : `<label class="check"><input type="checkbox" id="f-split" ${f.separateByType ? "checked" : ""} ${disabled}> Split into Video / Photo / Audio folders</label>`}`)}
+    </div></div>`;
+}
+
+// A panel that shows one summary line until it's opened.
+let folds = { what: false, opts: false };
+let selTab = "dirs";
+function foldPanel(key, title, summaryHtml, tint, body) {
+  const open = folds[key];
+  return `<div class="panel fold"><button type="button" class="foldhead" data-fold="${key}"><span class="ft">${title}</span><span class="fs ${tint}">${summaryHtml}</span><span style="flex:1"></span><span class="link">${open ? "Done" : "Change"}</span></button>
+    ${open ? `<div class="sep"></div>${body}` : ""}</div>`;
 }
 
 // "What to copy": folders, dates and file types on the card, with what's left out.
@@ -406,17 +416,20 @@ function sectionHead(title, kind, disabled) {
 function selectionPanel(j, disabled) {
   const s = selectionInfo(j);
   if (!s.total) return "";
-  const head = s.left === 0 ? `Everything: ${s.total} files, ${bytes(s.selBytes)}` : `${s.selCount} of ${s.total} files, ${bytes(s.selBytes)}`;
-  const folders = s.dirs.length > 1 ? sectionHead("Folders", "dirs", disabled) + folderTreeHtml(s.folder, sel.dirs, disabled) : "";
-  const dates = s.days.length > 1 ? sectionHead("Dates", "days", disabled) + treeHtml("days", s.dateTree, sel.days, monthLabel, (_, k) => dayLabel(k), false, disabled) : "";
-  const types = sectionHead("File types", "exts", disabled) + `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px 10px">
-    ${s.exts.map((g) => `<button type="button" class="tcheck" data-leaf="exts" data-key="${esc(g.key)}" title="${kindLabel[g.kind] || ""}" ${disabled}>${box(sel.exts.has(g.key) ? "off" : "on")}<b>${esc(g.key ? g.key.toUpperCase() : "No extension")}</b><span class="small muted num">${g.count} · ${bytes(g.bytes)}</span></button>`).join("")}</div>`;
-  return `<div><h2>What to copy</h2><div class="panel">
-    <div class="row"><b>${head}</b>${s.left ? `<span class="orange">· ${s.left} left out</span>` : ""}<span style="flex:1"></span>
-      <button type="button" class="link small" data-sel="all" ${disabled}>All</button><button type="button" class="link small" data-sel="video" ${disabled}>Only video</button><button type="button" class="link small" data-sel="photo" ${disabled}>Only photos</button></div>
-    ${folders}${dates}${types}
-    ${s.selCount === 0 ? `<div class="orange">⚠ ${esc(emptyReason(j))}</div>` : s.left ? `<div class="small muted">Files you leave out stay only on the card, so BCKUP won't call it safe to format.</div>` : ""}
-  </div></div>`;
+  if (s.selCount === 0) folds.what = true;
+  const summary = s.left === 0 ? `Everything · ${s.total} files, ${bytes(s.selBytes)}` : `${s.selCount} of ${s.total} files, ${bytes(s.selBytes)} · ${s.left} left out`;
+  const tabs = [["dirs", "Folders"], ["days", "Dates"], ["exts", "File types"]];
+  let list;
+  if (selTab === "dirs") list = folderTreeHtml(s.folder, sel.dirs, disabled);
+  else if (selTab === "days") list = treeHtml("days", s.dateTree, sel.days, monthLabel, (_, k) => dayLabel(k), false, disabled);
+  else list = `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px 10px">
+    ${s.exts.map((g) => `<button type="button" class="tcheck" data-leaf="exts" data-key="${esc(g.key)}" title="${kindLabel[g.kind] || ""} · ${bytes(g.bytes)}" ${disabled}>${box(sel.exts.has(g.key) ? "off" : "on")}<b>${esc(g.key ? g.key.toUpperCase() : "No extension")}</b><span class="small muted num">${g.count}</span></button>`).join("")}</div>`;
+  const body = `<div class="row"><div class="seg">${tabs.map(([k, t]) => `<button type="button" data-seltab="${k}" class="${selTab === k ? "on" : ""}">${t}</button>`).join("")}</div><span style="flex:1"></span>
+      ${selTab === "exts" ? `<button type="button" class="link small" data-sel="video" ${disabled}>Video</button><button type="button" class="link small" data-sel="photo" ${disabled}>Photos</button>` : ""}
+      <button type="button" class="link small" data-secall="${selTab}" ${disabled}>All</button><button type="button" class="link small" data-secnone="${selTab}" ${disabled}>None</button></div>
+    ${list}
+    ${s.selCount === 0 ? `<div class="orange">⚠ ${esc(emptyReason(j))}</div>` : s.left ? `<div class="row small muted"><span>Files left out stay only on the card, so it won't be marked safe to format.</span><span style="flex:1"></span><button type="button" class="link small" data-sel="all" ${disabled}>Copy everything</button></div>` : ""}`;
+  return foldPanel("what", "What to copy", esc(summary), s.selCount === 0 ? "red" : s.left ? "orange" : "", body);
 }
 
 let formTimer = null;
@@ -508,12 +521,17 @@ function bindForm(j) {
     if (want !== "all") Object.entries(kindOf).forEach(([e, k]) => { if (!(want === "video" ? k === "video" || k === "sidecar" : k === "photo")) sel.exts.add(e); });
     changed();
   }));
+  document.querySelectorAll("[data-fold]").forEach((b) => b.addEventListener("click", () => { folds[b.dataset.fold] = !folds[b.dataset.fold]; renderView(); }));
+  document.querySelectorAll("[data-seltab]").forEach((b) => b.addEventListener("click", () => { selTab = b.dataset.seltab; renderView(); }));
+  document.querySelectorAll("[data-asmode]").forEach((b) => b.addEventListener("click", () => { $("#f-assets").checked = b.dataset.asmode === "1"; pushForm(j, true); }));
   document.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => { j.form.checkMode = b.dataset.mode; invoke("update_form", { source: j.source, form: { ...readForm(j), checkMode: b.dataset.mode } }).then(refresh); }));
   $("#f-primary")?.addEventListener("click", () => call("choose_primary"));
   $("#f-backup")?.addEventListener("click", () => call("add_backup"));
 }
 
 function bindJobHeader(j) {
+  $("#jb-more")?.addEventListener("click", (e) => { e.stopPropagation(); const m = $("#jb-menu"); m.hidden = !m.hidden; });
+  document.addEventListener("click", () => { const m = $("#jb-menu"); if (m) m.hidden = true; }, { once: true });
   $("#jb-rescan")?.addEventListener("click", () => call("rescan", { source: j.source }));
   $("#jb-side")?.addEventListener("click", () => call("open_side_by_side", { source: j.source }));
   $("#jb-eject")?.addEventListener("click", async () => { await call("eject", { source: j.source }, "Card ejected."); go("home"); });
@@ -528,11 +546,11 @@ function previewPanel(scan) {
     return f.kind === "photo" && !raw.includes(ext) && ["jpg", "jpeg", "png", "webp", "gif", "heic"].includes(ext);
   });
   if (!media.length) return "";
-  const list = media.slice(0, showAllThumbs ? 400 : 18);
+  const list = media.slice(0, showAllThumbs ? 400 : 10);
   return `<div><h2>On this card</h2><div class="panel"><div class="thumbs">${list.map((f) => `<div class="thumb" data-open="${esc(f.path)}" title="Double-click to open">
       <div class="img">${f.kind === "video" ? `<video src="${fileSrc(f.path)}#t=0.5" preload="metadata" muted></video>` : `<img loading="lazy" src="${fileSrc(f.path)}" alt="">`}</div>
       <div class="n mono">${esc(f.rel.split("/").pop())}</div><div class="small muted">${bytes(f.size)}</div></div>`).join("")}</div>
-    ${media.length > 18 ? `<button type="button" class="link small" id="thumbs-more">${showAllThumbs ? "Show fewer" : `Show all (${Math.min(media.length, 400)})`}</button>` : ""}</div></div>`;
+    ${media.length > 10 ? `<button type="button" class="link small" id="thumbs-more">${showAllThumbs ? "Show fewer" : `Show all (${Math.min(media.length, 400)})`}</button>` : ""}</div></div>`;
 }
 
 function planPanel(j) {

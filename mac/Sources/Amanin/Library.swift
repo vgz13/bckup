@@ -72,7 +72,7 @@ struct CardPreview: View {
         if !items.isEmpty {
             Panel(title: "On this card") {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 170), spacing: 10, alignment: .top)], alignment: .leading, spacing: 12) {
-                    ForEach(items.prefix(showAll ? 400 : 18)) { f in
+                    ForEach(items.prefix(showAll ? 400 : 10)) { f in
                         VStack(alignment: .leading, spacing: 3) {
                             Thumb(url: f.url)
                             Text(f.url.lastPathComponent)
@@ -88,7 +88,7 @@ struct CardPreview: View {
                         .help("Double-click to open. Drag into another app to use this file.")
                     }
                 }
-                if items.count > 18 {
+                if items.count > 10 {
                     Button(showAll ? "Show fewer" : "Show all (\(min(items.count, 400)))") { showAll.toggle() }
                         .buttonStyle(.link)
                 }

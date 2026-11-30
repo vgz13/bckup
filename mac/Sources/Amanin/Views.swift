@@ -70,6 +70,39 @@ struct Chip: View {
     }
 }
 
+/// A panel that shows one summary line until it's opened.
+struct FoldPanel<Content: View>: View {
+    let title: String
+    let summary: String
+    var summaryTint: Color = .primary
+    @Binding var open: Bool
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) { open.toggle() }
+            } label: {
+                HStack(spacing: 10) {
+                    Text(title).foregroundStyle(.secondary).frame(width: 92, alignment: .leading)
+                    Text(summary).foregroundStyle(summaryTint).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 8)
+                    Text(open ? "Done" : "Change").foregroundStyle(Color.accentColor)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open {
+                Divider()
+                content
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
 /// A titled group, laid out like a macOS grouped form: small label above, quiet box below.
 struct Panel<Content: View>: View {
     var title: String? = nil
@@ -430,11 +463,14 @@ struct CardHeader: View {
                 Text(meta).font(.callout).foregroundStyle(.secondary).lineLimit(1).textSelection(.enabled)
             }
             Spacer(minLength: 8)
-            Button { job.rescan() } label: { Image(systemName: "arrow.clockwise") }
-                .help("Re-read the card")
-                .disabled(job.isBusy)
-            Button { job.openSideBySide() } label: { Text("Open side by side") }
-                .help("Open the card and its destination folder in Finder, left and right")
+            Menu {
+                Button("Open side by side in Finder") { job.openSideBySide() }
+                Button("Read the card again") { job.rescan() }.disabled(job.isBusy)
+            } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More")
             if job.isVolume {
                 Button { job.eject() } label: { Label("Eject", systemImage: "eject") }
                     .disabled(job.isBusy)
@@ -467,9 +503,11 @@ struct SetupPanels: View {
     var body: some View {
         VStack(spacing: 16) {
             ProjectPanel(job: job)
-            SelectionPanel(job: job)
             DestinationPanel(job: job)
-            OptionsPanel(job: job)
+            VStack(spacing: 8) {
+                SelectionPanel(job: job)
+                OptionsPanel(job: job)
+            }
         }
         .disabled(job.isBusy)
     }
@@ -657,71 +695,80 @@ struct CheckBox: View {
     }
 }
 
-/// Choose which folders on the card and which file types get copied.
+/// Choose which folders, dates and file types get copied. Folded to one line until opened.
 struct SelectionPanel: View {
     @ObservedObject var job: OffloadJob
+    @State private var open = ProcessInfo.processInfo.environment["BCKUP_TEST_FOLD"] != nil
+    @State private var tab = "Folders"
 
     var body: some View {
-        let folders = job.folderGroups
-        let types = job.typeGroups
         let total = job.scan?.files.count ?? 0
-        Panel(title: "What to copy") {
-            HStack(alignment: .firstTextBaseline) {
-                Text(job.excludedCount == 0
-                     ? "Everything: \(total) files, \(byteText(job.selectedBytes))"
-                     : "\(job.selectedCount) of \(total) files, \(byteText(job.selectedBytes))")
-                    .fontWeight(.medium)
-                if job.excludedCount > 0 {
-                    Text("· \(job.excludedCount) left out").foregroundStyle(.orange)
-                }
+        let summary = job.excludedCount == 0
+            ? "Everything · \(total) files, \(byteText(job.selectedBytes))"
+            : "\(job.selectedCount) of \(total) files, \(byteText(job.selectedBytes)) · \(job.excludedCount) left out"
+        FoldPanel(title: "What to copy", summary: summary,
+                  summaryTint: job.selectedCount == 0 ? .red : job.excludedCount > 0 ? .orange : .primary,
+                  open: $open) {
+            let tabs = ["Folders", "Dates", "File types"]
+            HStack {
+                Picker("", selection: $tab) { ForEach(tabs, id: \.self) { Text($0) } }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize()
                 Spacer()
-                Button("All") { job.selectAll() }
-                Button("Only video") { job.selectOnly([.video, .sidecar]) }
-                Button("Only photos") { job.selectOnly([.photo]) }
-            }
-            .buttonStyle(.link)
-            .font(.callout)
-
-            if folders.count > 1 {
-                SectionHeader(title: "Folders", all: { job.excludedDirs = [] }, none: { job.excludedDirs = job.allDirs })
-                FolderTree(root: job.folderRoot, excluded: $job.excludedDirs)
-            }
-
-            let dateTree = job.dateTree
-            if dateTree.reduce(0, { $0 + $1.children.count }) > 1 {
-                SectionHeader(title: "Dates", all: { job.excludedDays = [] }, none: { job.excludedDays = job.allDays })
-                SelectTree(nodes: dateTree, excluded: $job.excludedDays, mono: false,
-                           topLabel: { monthLabel($0) },
-                           childLabel: { _, key in dayLabel(key) })
-            }
-
-            SectionHeader(title: "File types", all: { job.excludedExts = [] }, none: { job.excludedExts = job.allExts })
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 8, alignment: .leading)], alignment: .leading, spacing: 6) {
-                ForEach(types) { g in
-                    Toggle(isOn: Binding(
-                        get: { !job.excludedExts.contains(g.key) },
-                        set: { on in if on { job.excludedExts.remove(g.key) } else { job.excludedExts.insert(g.key) } }
-                    )) {
-                        HStack(spacing: 6) {
-                            Text(g.key.isEmpty ? "No extension" : g.key.uppercased()).fontWeight(.medium)
-                            Text("\(g.count) · \(byteText(g.bytes))").font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                        }
+                Group {
+                    if tab == "File types" {
+                        Button("Video") { job.selectOnly([.video, .sidecar]) }
+                        Button("Photos") { job.selectOnly([.photo]) }
                     }
-                    .toggleStyle(.checkbox)
-                    .help(MediaTypes.kind(ofExtension: g.key).label)
+                    Button("All") { set(tab, none: false) }
+                    Button("None") { set(tab, none: true) }
+                }
+                .buttonStyle(.link).font(.callout)
+            }
+            switch tab {
+            case "Folders":
+                FolderTree(root: job.folderRoot, excluded: $job.excludedDirs)
+            case "Dates":
+                SelectTree(nodes: job.dateTree, excluded: $job.excludedDays, mono: false,
+                           topLabel: { monthLabel($0) }, childLabel: { _, key in dayLabel(key) })
+            default:
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8, alignment: .leading)], alignment: .leading, spacing: 6) {
+                    ForEach(job.typeGroups) { g in
+                        Toggle(isOn: Binding(
+                            get: { !job.excludedExts.contains(g.key) },
+                            set: { on in if on { job.excludedExts.remove(g.key) } else { job.excludedExts.insert(g.key) } }
+                        )) {
+                            HStack(spacing: 6) {
+                                Text(g.key.isEmpty ? "No extension" : g.key.uppercased()).fontWeight(.medium)
+                                Text("\(g.count)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+                        .help("\(MediaTypes.kind(ofExtension: g.key).label) · \(byteText(g.bytes))")
+                    }
                 }
             }
             if let why = job.emptyReason {
                 Label(why, systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout)
-                    .foregroundStyle(.orange)
+                    .font(.callout).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             } else if job.excludedCount > 0 {
-                Text("Files you leave out stay only on the card, so BCKUP won't call it safe to format.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Text("Files left out stay only on the card, so it won't be marked safe to format.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Copy everything") { job.selectAll() }.buttonStyle(.link).font(.callout)
+                }
             }
+        }
+        .onAppear { if job.selectedCount == 0 && (job.scan?.files.isEmpty == false) { open = true } }
+    }
+
+    private func set(_ tab: String, none: Bool) {
+        switch tab {
+        case "Folders": job.excludedDirs = none ? job.allDirs : []
+        case "Dates": job.excludedDays = none ? job.allDays : []
+        default: job.excludedExts = none ? job.allExts : []
         }
     }
 }
@@ -762,7 +809,13 @@ struct ProjectPanel: View {
     @State private var showRename = false
 
     var body: some View {
-        Panel(title: "Project", symbol: "folder") {
+        Panel {
+            Picker("", selection: $job.asAssets) {
+                Text("Camera card").tag(false)
+                Text("Assets").tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .help("Assets: logos, music, briefs and client footage, sorted into the \(job.settings.assetLayout.folder) folder")
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
                 GridRow {
                     if app.settings.useClientFolder {
@@ -797,13 +850,7 @@ struct ProjectPanel: View {
                     }
                 }
             }
-            PathBreadcrumb(job: job)
-            HStack {
-                Spacer()
-                Button("Rename folders…") { showRename = true }
-                    .buttonStyle(.link)
-                    .font(.callout)
-            }
+            PathBreadcrumb(job: job, rename: { showRename = true })
         }
         .sheet(isPresented: $showRename) { RenameFoldersSheet().environmentObject(app) }
     }
@@ -819,6 +866,7 @@ struct FieldLabel: View {
 
 struct PathBreadcrumb: View {
     @ObservedObject var job: OffloadJob
+    var rename: (() -> Void)? = nil
 
     var body: some View {
         let parts = job.breadcrumb
@@ -834,15 +882,18 @@ struct PathBreadcrumb: View {
             }
             .font(.callout)
             .fixedSize(horizontal: false, vertical: true)
-            if job.projectExists {
-                Text("This project already exists; new files go into the same folder.").font(.caption).foregroundStyle(.secondary)
-            } else if parts.contains(where: \.isNew) {
-                Text("Highlighted folders will be created.").font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                if job.projectExists {
+                    Text("Project already exists; new files go into it.")
+                } else if parts.contains(where: \.isNew) {
+                    Text("Blue folders will be created.")
+                }
+                Spacer()
+                if let rename { Button("Rename folders…", action: rename).buttonStyle(.link) }
             }
+            .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
         .help(job.previewPath)
     }
 }
@@ -853,7 +904,7 @@ struct DestinationPanel: View {
 
     var body: some View {
         Panel(title: "Save to", symbol: "externaldrive") {
-            VStack(spacing: 10) {
+            VStack(spacing: 8) {
                 if let p = app.settings.primaryRoot {
                     DestinationOption(path: p, role: "Main", isOn: .constant(true), locked: true, needed: neededBytes(p))
                 }
@@ -875,10 +926,10 @@ struct DestinationPanel: View {
                 }
             }
             HStack(spacing: 16) {
-                Button("Change main folder…") { app.choosePrimary() }
-                Button("Add backup drive…") { app.addBackup() }
-                Spacer()
                 CopyCountHint(count: job.activeDestinations.count + (job.useCloud && app.settings.cloudEnabled ? 1 : 0))
+                Spacer()
+                Button("Add backup drive…") { app.addBackup() }
+                Button("Change main folder…") { app.choosePrimary() }
             }
             .buttonStyle(.link)
             .font(.callout)
@@ -913,69 +964,53 @@ struct DestinationOption: View {
         let connected = FileManager.default.fileExists(atPath: path)
         let free = connected ? freeSpace(atPath: path) : nil
         let total = connected ? totalSpace(atPath: path) : nil
-        HStack(alignment: .center, spacing: 10) {
-            Toggle("", isOn: connected ? $isOn : .constant(false))
-                .labelsHidden()
-                .disabled(locked || !connected)
-            Image(systemName: connected ? "externaldrive.fill" : "externaldrive.badge.xmark")
-                .foregroundStyle(connected ? Color.green : .secondary)
-                .frame(width: 22)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(volumeName(forPath: path)).fontWeight(.medium)
-                    Text(role.lowercased())
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    if !connected { Text("Not connected").font(.caption).foregroundStyle(.orange) }
-                }
-                Text((path as NSString).abbreviatingWithTildeInPath)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle)
-                if let free, let total, total > 0 {
-                    CapacityBar(total: total, free: free, needed: needed)
-                        .frame(maxWidth: 340)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 10) {
+                Toggle("", isOn: connected ? $isOn : .constant(false))
+                    .toggleStyle(.checkbox).labelsHidden()
+                    .disabled(locked || !connected)
+                Image(systemName: connected ? "externaldrive.fill" : "externaldrive.badge.xmark")
+                    .foregroundStyle(connected ? Color.green : .secondary)
+                Text(volumeName(forPath: path)).fontWeight(.medium)
+                Text(role.lowercased()).foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                if !connected {
+                    Text("Not connected").foregroundStyle(.orange)
+                } else if let free {
+                    Text(needed > free ? "Not enough space" : "\(byteText(free)) free")
+                        .foregroundStyle(needed > free ? Color.red : .secondary).monospacedDigit()
                 }
             }
-            Spacer(minLength: 8)
-            if let free {
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(byteText(free)).font(.callout.monospacedDigit())
-                    Text("free").font(.caption).foregroundStyle(.secondary)
-                }
+            if needed > 0, let free, let total, total > 0 {
+                CapacityBar(total: total, free: free, needed: needed).padding(.leading, 50)
             }
         }
+        .font(.callout)
+        .help(path)
         .opacity(connected ? 1 : 0.6)
     }
 }
 
 struct OptionsPanel: View {
     @ObservedObject var job: OffloadJob
+    @State private var open = false
 
     var body: some View {
-        Panel(title: "Options", symbol: "slider.horizontal.3") {
+        let summary = [job.skipExisting ? "Skip files already copied (\(job.checkMode == .thorough ? "thorough" : "quick") check)" : "Copy every file",
+                       !job.asAssets && job.separateByType ? "split by type" : nil].compactMap { $0 }.joined(separator: " · ")
+        FoldPanel(title: "Options", summary: summary, open: $open) {
             HStack(alignment: .firstTextBaseline, spacing: 14) {
                 Toggle("Skip files that are already there", isOn: $job.skipExisting)
                 Spacer()
                 Picker("Check", selection: $job.checkMode) {
-                    Text("Thorough (hash)").tag(CheckMode.thorough)
+                    Text("Thorough").tag(CheckMode.thorough)
                     Text("Quick").tag(CheckMode.fast)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
                 .disabled(!job.skipExisting)
             }
             Text(job.skipExisting ? job.checkMode.help : "Every file on the card is copied. Files whose names already exist aren't overwritten; they get a _2 suffix.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Divider()
-            Toggle("Save as assets in the \(job.settings.assetLayout.folder) folder", isOn: $job.asAssets)
-            Text(job.asAssets
-                 ? "For logos, music, briefs and client footage. Files are sorted into \(job.settings.splitMaterial ? "Video, Photo, Audio, Graphics, Documents and more" : "one folder")\(job.settings.groupByDevice && job.settings.splitMaterial ? ", with a folder per camera or phone" : "")."
-                 : "For camera cards. Turn on for loose files that aren't from a card.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !job.asAssets {
                 Toggle("Split into Video / Photo / Audio folders", isOn: $job.separateByType)
