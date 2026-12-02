@@ -1,4 +1,5 @@
 import SwiftUI
+import ServiceManagement
 
 struct SettingsView: View {
     @State private var tab = ProcessInfo.processInfo.arguments.contains("--settings-cloud") ? "cloud" : "dest"
@@ -60,6 +61,7 @@ struct DestinationsSettings: View {
             }
 
             Section {
+                LoginItemToggle()
                 Toggle("Show the menu bar panel when a card goes in", isOn: $app.settings.autoOpenOnCard)
                 if !app.settings.hiddenVolumes.isEmpty {
                     Button("Show hidden drives again (\(app.settings.hiddenVolumes.count))") {
@@ -316,5 +318,41 @@ struct CloudSettings: View {
                 app.objectWillChange.send()
             }
         }
+    }
+}
+
+/// Open BCKUP when you log in to the Mac (System Settings → General → Login Items).
+struct LoginItemToggle: View {
+    @State private var on = SMAppService.mainApp.status == .enabled
+    @State private var note: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Open BCKUP when the Mac starts", isOn: Binding(get: { on }, set: { set($0) }))
+            if let note {
+                HStack(spacing: 6) {
+                    Text(note).font(.caption).foregroundStyle(.orange)
+                    Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
+                        .buttonStyle(.link).font(.caption)
+                }
+            }
+        }
+        .onAppear { refresh() }
+    }
+
+    private func set(_ want: Bool) {
+        do {
+            if want { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            note = "Couldn't change it: \(error.localizedDescription)"
+        }
+        refresh()
+    }
+
+    private func refresh() {
+        let st = SMAppService.mainApp.status
+        on = st == .enabled || st == .requiresApproval
+        if st == .requiresApproval { note = "Allow BCKUP in Login Items to finish." }
+        else if st == .enabled { note = nil }
     }
 }
