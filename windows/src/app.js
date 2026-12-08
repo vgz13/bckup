@@ -338,7 +338,7 @@ function folderTreeHtml(folder, set, disabled) {
     const count = ownOnly ? n.own : n.count, size = ownOnly ? n.ownBytes : n.bytes;
     const label = ownOnly ? `<span class="muted" style="font-style:italic">${n.path ? "Files directly in " + esc(n.name) : "Files at the top of the card"}</span>`
       : `<svg class="tfolder" width="13" height="11" viewBox="0 0 13 11"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0h3l1.5 1.5h5.5A1.5 1.5 0 0 1 13 3v6.5A1.5 1.5 0 0 1 11.5 11h-10A1.5 1.5 0 0 1 0 9.5z" fill="currentColor"/></svg><span>${esc(n.name)}</span>`;
-    rows.push(`<div class="trow" style="padding-left:${depth * 18}px" title="${esc(n.path || "Top of the card")}"><button type="button" class="tchev" data-open="dirs:${esc(n.path)}" ${canOpen ? "" : "style=\"visibility:hidden\""}>${isOpen ? "▾" : "▸"}</button>
+    rows.push(`<div class="trow" style="padding-left:${depth * 18}px" title="${esc(n.path || "Top of the card")}"><button type="button" class="tchev" data-toggle="dirs:${esc(n.path)}" ${canOpen ? "" : "style=\"visibility:hidden\""}>${isOpen ? "▾" : "▸"}</button>
       <button type="button" class="tcheck" data-folder="${esc(n.path)}" data-own="${ownOnly ? 1 : 0}" ${disabled}>${box(state)}${label}</button>
       <span class="small muted num">${off > 0 && off < keys.length ? "part · " + count + " files" : count + " · " + bytes(size)}</span></div>`);
   };
@@ -400,7 +400,7 @@ function treeHtml(kind, tree, set, topLabel, childLabel, mono, disabled) {
     const expandable = keys.length > 1 || keys[0] !== n.key;
     const isOpen = sel.open.has(kind + ":" + n.key);
     const right = off > 0 && off < keys.length ? `${keys.length - off} of ${keys.length} · ${n.count} files` : `${n.count} · ${bytes(n.bytes)}`;
-    let h = `<div class="trow"><button type="button" class="tchev" data-open="${kind}:${esc(n.key)}" ${expandable ? "" : "style=\"visibility:hidden\""}>${isOpen ? "▾" : "▸"}</button>
+    let h = `<div class="trow"><button type="button" class="tchev" data-toggle="${kind}:${esc(n.key)}" ${expandable ? "" : "style=\"visibility:hidden\""}>${isOpen ? "▾" : "▸"}</button>
       <button type="button" class="tcheck" data-top="${kind}" data-key="${esc(n.key)}" ${disabled}>${box(state)}<span class="${mono ? "mono" : ""}">${esc(topLabel(n.key))}</span></button>
       <span class="small muted num">${right}</span></div>`;
     if (isOpen) h += n.children.map((c) => `<div class="trow child"><button type="button" class="tcheck" data-leaf="${kind}" data-key="${esc(c.key)}" ${disabled}>${box(set.has(c.key) ? "off" : "on")}<span class="${mono ? "mono" : ""} small">${esc(childLabel(n.key, c.key))}</span></button><span class="small muted num">${c.count} · ${bytes(c.bytes)}</span></div>`).join("");
@@ -477,8 +477,8 @@ function bindForm(j) {
   const files = (j.scan && j.scan.files) || [];
   const keysOf = (k) => new Set(files.map((x) => (k === "dirs" ? fileDir(x.rel) : k === "days" ? fileDay(x.mtime) : fileExt(x.rel))));
   const changed = () => { if (document.activeElement) document.activeElement.blur(); pushForm(j, true); };
-  document.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => {
-    const k = b.dataset.open;
+  document.querySelectorAll("[data-toggle]").forEach((b) => b.addEventListener("click", () => {
+    const k = b.dataset.toggle;
     sel.open.has(k) ? sel.open.delete(k) : sel.open.add(k);
     renderView();
   }));
